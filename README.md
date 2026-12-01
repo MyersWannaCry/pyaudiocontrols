@@ -1,12 +1,60 @@
 # S0's Audio Controls
-S0AC is a tool to make a simple QOL change in your computer - with it you can mute your focused app, decrease app's volume in general and by percentage, creating 'ear plug effect'.
+
+S0AC is a tool to make a simple QOL change on your computer: mute your focused app or temporarily decrease its volume, creating an "ear plug effect". Version 1.3 adds built-in Windows startup, safer hotkey assignment and more reliable volume restoration.
+
 ## Language and Themes
-Currently app is supporting three languages: English, Russian and Ukrainian. App has 19 themes and comfortable tray foldage system, making it able to work without having on screen.
+
+The app supports three languages: English, Russian and Ukrainian. There are 19 themes, including Classic Blue. The theme list opens to the left of its button to prevent accidental selection on a repeated click.
+
 ## Foldable GUI
-After closing or folding the app for the first time, you'll get a simple notification, telling you it's running in background. You can access S0AC anytime by clicking it's tray icon.
+
+Closing or minimizing the window hides S0AC in the tray, where it continues to work. Open the window through its tray icon or menu; choose **Exit** to close the app completely. If the tray cannot be initialized, the window stays accessible. Starting S0AC again opens the existing window instead of running another copy.
+
 ## App usage
-To install S0AC you simply have to unpack it to any comfortable folder and start S0AC.exe or main.py.  
-After installing the app you can add it into Windows Startup to load automatically when starting your computer.  
-Whenever you want to mute or increase/decrease any app's volume - press the hotkey while your app is in focus. To change the hotkey - simply press the button in GUI and click the more preferred one on your keyboard. In case of any conflicts or errors S0AC will automatically change the hotkey to the default one.
+
+Download the Windows x64 ZIP from [Releases](https://github.com/MyersWannaCry/pyaudiocontrols/releases), unpack `S0AC.exe` to a permanent folder and run it. Python is not required for the EXE version.
+
+Press a hotkey while your target app is focused:
+
+- **F10** — decrease volume; press again to restore its original level.
+- **F11** — toggle mute.
+- **F12** — restart S0AC.
+
+Use the slider to choose the reduction amount. With **Volume in percents** enabled, it removes a percentage of the current volume: 60 reduced by 20% becomes 48. With the switch off, it subtracts points from the volume scale: 60 minus 20 becomes 40. If you change the volume in another mixer after reducing it, S0AC preserves your manual change when you toggle restoration.
+
+To change a hotkey, click its button and press the preferred key or combination. **Esc** cancels; capture expires after 15 seconds. Invalid combinations or conflicts with another S0AC action keep the previous binding. Holding a hotkey does not repeat its action.
+
+Open Settings and enable **Start with Windows** to launch S0AC in the tray after signing in. Keep the program at a stable path; if you move or rename it, enable startup again from its new location. If Windows disabled it in Task Manager's Startup apps, enable it there too.
+
+Settings and rotating logs are stored in `%APPDATA%\S0AC`. When updating from the original release, exit the old copy through the tray and keep its `config.txt` beside the new program for the first launch. Existing settings are imported when no `settings.json` is present.
+
+S0AC controls matching executable-name audio sessions on the default playback device. Sessions with the same EXE name are controlled together; individual browser tabs are not selected separately. A normal exit attempts to restore temporary volume reductions for available, unchanged sessions. Forced termination cannot guarantee restoration; mute is not automatically cleared on exit.
+
+## What's new in 1.3
+
+Compared with the original release:
+
+- Updated to Python 3.14 x64 with pinned runtime dependencies.
+- Added Windows startup in Settings and protection against duplicate launches.
+- Fixed missed hotkeys, repeated actions while holding a key and blocking hotkey assignment.
+- Fixed volume restoration after reaching zero, rounding drift and handling of multiple audio sessions. Mute now follows the actual Windows state.
+- Moved audio commands to a dedicated worker, improved recovery after audio errors and fixed tray-related interface blocking.
+- Added validated settings, atomic saving, old-config migration and rotating error logs.
+- Fixed standalone EXE restarts when changing themes and moved the theme menu to the left of its button.
+- Split the code into focused modules for audio, hotkeys, settings, startup and Windows instance handling.
+
+## Run from source
+
+Use Windows with standard Python 3.14 x64. Unpack the complete source archive and run these commands in the folder containing `main.py`:
+
+```powershell
+py -3.14 -m venv .venv314
+.\.venv314\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv314\Scripts\python.exe main.py
+```
+
+On later launches, only the last command is needed. Keep the Python modules and resource folders together. Exit any previous S0AC copy before launching the updated source.
+
 ## Theme preview
+
 ![S0 Audio Controls GUI with themes](images/preview_gif.gif)

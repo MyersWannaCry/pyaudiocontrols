@@ -1,618 +1,519 @@
+"""Tk stays on the main thread; all Core Audio COM objects stay on one worker."""
+import logging
+from logging.handlers import RotatingFileHandler
 import os
+from pathlib import Path
+import queue
 import sys
-import win32gui
-import win32process
-import psutil
-import keyboard
-import ast
-import customtkinter
-from customtkinter import ThemeManager
-import os
-import PIL
-import math
-from pycaw.pycaw import AudioUtilities
-import comtypes
-import pystray
-from plyer import notification
+import threading
+from tkinter import messagebox
 
-script_dir = os.path.dirname(os.path.abspath(__file__))
-file_path = os.path.join(script_dir, 'config.txt')
-volumedict = {}
-pvolumedict = {}
-muteddict = {}
-on_first_start = True
-tray_icon = None
-settings_toggle = True
-language = None
-theme = None
+from settings import Settings, SettingsStore, data_directory
 
-def get_path(file):
-    return os.path.join(script_dir, file)
-
-#Fonts
-font_bold_path = get_path('fonts\\Moderustic-Bold.ttf')
-font_medium_path = get_path('fonts\\Moderustic-Medium.ttf')
-
-#Icons
-icon_path = get_path('images\\icon.ico')
-
-volumedown_icon = PIL.Image.open(get_path('images\\volume-down.png'))
-volumedown_dark_icon = PIL.Image.open(get_path('images\\volume-down-dark.png'))
-
-mute_icon = PIL.Image.open(get_path('images\\volume-mute.png'))
-mute_dark_icon = PIL.Image.open(get_path('images\\volume-mute-dark.png'))
-
-language_icon = PIL.Image.open(get_path('images\\language.png'))
-language_dark_icon = PIL.Image.open(get_path('images\\language_dark.png'))
-
-settings_icon = PIL.Image.open(get_path('images\\settings.png'))
-settings_dark_icon = PIL.Image.open(get_path('images\\settings_dark.png'))
-
-theme_icon = PIL.Image.open(get_path('images\\theme.png'))
-theme_dark_icon = PIL.Image.open(get_path('images\\theme_dark.png'))
-
-back_icon = PIL.Image.open(get_path('images\\back.png'))
-back_dark_icon = PIL.Image.open(get_path('images\\back_dark.png'))
+DATA_DIR = data_directory()
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+APP_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else RESOURCE_DIR
+log = logging.getLogger("S0AC")
 
 
-volumedown_image = customtkinter.CTkImage(light_image=volumedown_icon, dark_image=volumedown_dark_icon, size=(50,50))
-mute_image = customtkinter.CTkImage(light_image=mute_icon, dark_image=mute_dark_icon, size=(50,50))
-language_image = customtkinter.CTkImage(light_image=language_icon, dark_image=language_dark_icon, size=(25,25))
-settings_image = customtkinter.CTkImage(light_image=settings_icon, dark_image=settings_dark_icon, size=(25,25))
-theme_image = customtkinter.CTkImage(light_image=theme_icon, dark_image=theme_dark_icon, size=(25,25))
-back_image = customtkinter.CTkImage(light_image=back_icon, dark_image=back_dark_icon, size=(25,25))
+def ensure_standard_streams():
+    """pythonw/PyInstaller --windowed set streams to None; some libraries write to them."""
+    opened = []
+    for name in ('stdout', 'stderr'):
+        if getattr(sys, name) is None:
+            stream = open(os.devnull, 'w', encoding='utf-8')
+            setattr(sys, name, stream)
+            opened.append(stream)
+    return opened
 
-translations = {
-    "Русский": {
-        "intensity": "Интенсивность приглушения",
-        "percentage": "Громкость в процентах",
-        "settings": "Настройки",
-        "theme": "Тема:",
-        "language": "Язык:",
-        "notification": "Приложение свернуто в трей и продолжает работать.",
-        "expand": "Развернуть",
-        "exit": "Выход",
-        "restart": "Клавиша\nперезапуска"
-    },
-    "English": {
-        "intensity": "Mute intensity",
-        "percentage": "Volume in percents",
-        "settings": "Settings",
-        "theme": "Theme:",
-        "language": "Language:",
-        "notification": "The application is minimized to the tray and continues to run.",
-        "expand": "Expand",
-        "exit": "Exit",
-        "restart": "Restart\nhotkey"
-    },
-    "Українська": {
-        "intensity": "Інтенсивність приглушення",
-        "percentage": "Гучність у відсотках",
-        "settings": "Налаштування",
-        "theme": "Тема:",
-        "language": "Мова:",
-        "notification": "Застосунок згорнуто в трей і продовжує працювати.",
-        "expand": "Розгорнути",
-        "exit": "Вихід",
-        "restart": "Клавiша\nперезапуску"
-    },
-}
-themes = { 
-        "Dark Blue": "dark-blue.json",
-        "Dark Purple" : "dark-purple.json", 
-        "Dark Brown": "dark-brown.json", 
-        "Dark Green": "dark-green.json", 
-        "Coffee": "brown.json", 
-        "White":"white.json",
-        "Dark Red": "red.json",
-        "White Red": "red.json",
-        "Autumn": "autumn.json",
-        "Dark Metal": "metal.json",
-        "Light Metal": "metal.json",
-        "Dark Blue": "midnight.json",
-        "Dark Orange": "orange.json",
-        "Light Orange": "orange.json",
-        "Dark Carrot": "carrot.json",
-        "Light Carrot": "carrot.json",
-        "Dark Cherry": "cherry.json",
-        "Light Cherry": "cherry.json",
-        "Dark Pink": "pink.json",
-        "Light Pink": "pink.json"
-        }
 
-white_themes = ["Coffee", "White Red", "Autumn", "Light Metal", "Light Orange", "Light Carrot", "Light Cherry", "Light Pink"]
+def configure_logging(directory=DATA_DIR):
+    handlers = []
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        handlers.append(RotatingFileHandler(directory / "s0ac.log", maxBytes=1_000_000,
+                                           backupCount=3, encoding="utf-8"))
+    except OSError:
+        if sys.stderr is not None:
+            handlers.append(logging.StreamHandler())
+    logging.basicConfig(level=logging.INFO, handlers=handlers or [logging.NullHandler()])
+    sys.excepthook = lambda kind, value, trace: log.error("Unhandled exception", exc_info=(kind, value, trace))
+    threading.excepthook = lambda args: log.error("Worker exception", exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
 
-class Gui(customtkinter.CTk):
-    def __init__(self):
-        super().__init__()
-        customtkinter.set_appearance_mode("System")
-        customtkinter.set_default_color_theme(get_path(f"themes/{themes[theme]}"))
-        customtkinter.FontManager.load_font(font_bold_path)
-        customtkinter.FontManager.load_font(font_medium_path)
 
-        self.iconbitmap(icon_path)
-        self.title("S0 Audio Controls")
-        self.grid_columnconfigure((0,1), weight= 1)
-        self.resizable(False, False)
-        self.protocol("WM_DELETE_WINDOW", lambda: on_closing(self))
-        self.bind("<Unmap>", lambda event: on_closing(self) if self.state() == "iconic" else None)
-        self.settings_window = None
+def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments=None):
+    ensure_standard_streams()
+    import comtypes
+    import customtkinter as ctk
+    import keyboard
+    from PIL import Image
+    import psutil
+    from pycaw.pycaw import AudioUtilities
+    import pystray
+    # Load the pywin32 support DLL before extensions that depend on it.
+    # This also enables PyInstaller's pywintypes runtime hook in frozen builds.
+    import pywintypes
+    import win32gui
+    import win32process
+    from appearance import themes, translations, white_themes
+    from audio import AudioEngine, AudioWorker
+    from hotkeys import HotkeyManager
+    from instance import SingleInstance
+    from startup import StartupManager, launch_arguments, spawn_independent
 
-        screen_width = self.winfo_screenwidth()
-        screen_height = self.winfo_screenheight()
-        window_width = 300
-        window_height = 290
-        x = screen_width - window_width
-        y = screen_height - window_height/0.78
-        self.geometry(f"{window_width}x{window_height}+{x-7}+{y}")
+    instance = SingleInstance(data_dir)
+    if instance.already_running:
+        if "--startup" not in sys.argv:
+            instance.request_show()
+        instance.close()
+        return
+    legacy_path = APP_DIR / "config.txt"
+    if not legacy_path.exists():
+        legacy_path = RESOURCE_DIR / "config.txt"
+    store = SettingsStore(data_dir / "settings.json", legacy_path, translations, themes)
+    try:
+        preferences = store.load()
+    except OSError:
+        log.exception("Cannot read/migrate settings; using defaults")
+        preferences = Settings()
+    ctk.set_appearance_mode("light" if preferences.theme in white_themes else "dark")
+    try:
+        ctk.set_default_color_theme(str(RESOURCE_DIR / "themes" / themes[preferences.theme]))
+    except Exception:
+        log.exception("Custom theme unavailable; using built-in theme")
+        ctk.set_default_color_theme("blue")
 
-        self.header = customtkinter.CTkLabel(master = self, text = "S0 AudioControls", font = ("Moderustic Bold",17))
-        self.header.grid(row = 0, column = 0, padx = 5, pady = 5, sticky = "ew", columnspan=2)
+    class LeftOpeningOptionMenu(ctk.CTkOptionMenu):
+        """Keep the native theme menu entirely left of its trigger button."""
 
-        self.label1 = customtkinter.CTkLabel(master = self, text = "Интенсивность заглушения", font = ("Moderustic Medium",16))
-        self.label1.grid(row = 1, column = 0, padx = 2, pady = 2, sticky = "ew", columnspan=2)
+        def _open_dropdown_menu(self):
+            self.update_idletasks()
+            menu = self._dropdown_menu
+            # The menu's requested size is available before its native modal
+            # loop starts. Both it and winfo_rootx use physical screen pixels.
+            gap = max(1, round(self._apply_widget_scaling(8)))
+            x = self.winfo_rootx() - menu.winfo_reqwidth() - gap
+            menu.open(x, self.winfo_rooty())
+            self._close_on_next_click = True
 
-        slider_variable = customtkinter.IntVar(value = decrease_percentage)
-        self.slider = customtkinter.CTkSlider(master = self, width=100, height=20, from_=1, to=100, number_of_steps=100, border_width=6, command=self.slider_event, variable= slider_variable)
-        self.slider.grid(row = 2, column = 0, padx = 10, sticky = "ew", columnspan=2)
-        self.label2 = customtkinter.CTkLabel(master = self, text = decrease_percentage, font = ("Moderustic Medium",12))
-        if checkbox_state:
-            self.label2.configure(text = f"{decrease_percentage}%")
-        self.label2.grid(row = 3, column = 0, padx = 0, pady = 0, sticky = "ew", columnspan=2)
+    class App(ctk.CTk):
+        def __init__(self):
+            super().__init__()
+            self.withdraw()
+            self.preferences = preferences
+            self.events = queue.Queue()
+            self.closing = self.restart_requested = self.notified = self.save_error_shown = False
+            self.save_job = self.capture_job = self.tray = None
+            self.capture_serial = 0
+            self.images = []
+            self.tray_failed = threading.Event()
+            self.startup = StartupManager(launch_arguments(startup=True))
+            self.worker = AudioWorker(AudioEngine(AudioUtilities.GetAllSessions), comtypes.CoInitialize, comtypes.CoUninitialize)
+            self.hotkeys = HotkeyManager(keyboard, {
+                "keybind_mute": lambda: self.audio_action("mute"),
+                "keybind_decrease": lambda: self.audio_action("decrease"),
+                "keybind_restart": lambda: self.post(self.restart),
+            })
+            self.title("S0 Audio Controls")
+            self.resizable(False, False)
+            width, height = 340, 370
+            x, y = max(0, self.winfo_screenwidth() - width - 20), max(0, self.winfo_screenheight() - height - 80)
+            self.geometry(f"{width}x{height}+{x}+{y}")
+            try:
+                self.iconbitmap(str(RESOURCE_DIR / "images" / "icon.ico"))
+            except Exception:
+                log.warning("Window icon unavailable", exc_info=True)
+            for name in ("Moderustic-Bold.ttf", "Moderustic-Medium.ttf"):
+                try:
+                    ctk.FontManager.load_font(str(RESOURCE_DIR / "fonts" / name))
+                except Exception:
+                    log.warning("Custom font unavailable; using system fallback")
+            self.protocol("WM_DELETE_WINDOW", self.hide_window)
+            self.bind("<Unmap>", self.on_unmap)
+            self.main_frame = ctk.CTkFrame(self, fg_color="transparent")
+            self.settings_frame = ctk.CTkFrame(self, fg_color="transparent")
+            self.build_main()
+            self.build_settings()
+            self.show_settings(False)
+            self.update_language(preferences.language, persist=False)
+            if enable_hotkeys:
+                self.bind_initial_hotkeys()
+            self.worker.start()
+            self.after(50, self.poll)
+            if self.create_tray():
+                self.after(200, self.notify_hidden)
+            else:
+                self.show_window()
 
-        initial_switch_value = "1" if checkbox_state else "0"
-        self.switch_var = customtkinter.StringVar(value=initial_switch_value)
-        self.switch = customtkinter.CTkSwitch(master = self, text='Громкость в процентах', font = ("Moderustic Medium",14), command=self.switch_event, variable=self.switch_var, onvalue="1", offvalue="0")
-        self.switch.grid(row=4, column = 0, pady = (0,15), columnspan=2)
+        def text(self, name):
+            return translations[preferences.language][name]
 
-        self.label3 = customtkinter.CTkLabel(master = self, text = "", image = volumedown_image)
-        self.label3.grid(row = 5, column = 0, padx = (35,0), pady = 5, sticky = "w")
+        def image(self, light, dark):
+            try:
+                with Image.open(RESOURCE_DIR / "images" / light) as source:
+                    light_image = source.copy()
+                with Image.open(RESOURCE_DIR / "images" / dark) as source:
+                    dark_image = source.copy()
+                image = ctk.CTkImage(light_image=light_image, dark_image=dark_image, size=(45, 45))
+                self.images.append(image)
+                return image
+            except (OSError, ValueError):
+                log.warning("Optional image missing: %s", light)
+                return None
 
-        self.button = customtkinter.CTkButton(master=self, text=keybind_decrease.upper(), width=170, height=50, font = ("Moderustic Bold",17), command=self.button1_event)
-        self.button.grid(row = 5, column = 1, pady = 5, padx = (0,10), sticky = "w")
+        def build_main(self):
+            frame = self.main_frame
+            frame.grid_columnconfigure((0, 1), weight=1)
+            ctk.CTkLabel(frame, text="S0 AudioControls", font=("Moderustic Bold", 18)).grid(row=0, column=0, columnspan=2, pady=12)
+            ctk.CTkButton(frame, text="⚙", width=32, command=lambda: self.show_settings(True)).grid(row=0, column=1, sticky="e", padx=8)
+            self.intensity = ctk.CTkLabel(frame, text="", font=("Moderustic Medium", 16))
+            self.intensity.grid(row=1, column=0, columnspan=2, pady=4)
+            self.slider = ctk.CTkSlider(frame, from_=1, to=100, number_of_steps=99, command=self.slider_event)
+            self.slider.set(preferences.decrease_percentage)
+            self.slider.grid(row=2, column=0, columnspan=2, padx=16, pady=8, sticky="ew")
+            self.value_label = ctk.CTkLabel(frame, text="")
+            self.value_label.grid(row=3, column=0, columnspan=2)
+            self.relative = ctk.BooleanVar(value=preferences.checkbox_state)
+            self.relative_switch = ctk.CTkSwitch(frame, text="", variable=self.relative, command=self.switch_event)
+            self.relative_switch.grid(row=4, column=0, columnspan=2, pady=(4, 14))
+            self.hotkey_buttons = {}
+            for row, action, light, dark, fallback in (
+                (5, "keybind_decrease", "volume-down.png", "volume-down-dark.png", "−"),
+                (6, "keybind_mute", "volume-mute.png", "volume-mute-dark.png", "Mute"),
+            ):
+                image = self.image(light, dark)
+                ctk.CTkLabel(frame, text="" if image else fallback, image=image).grid(row=row, column=0, padx=12, pady=5)
+                button = ctk.CTkButton(frame, text="", height=45, width=170, command=lambda name=action: self.capture(name))
+                button.grid(row=row, column=1, padx=(0, 16), pady=5)
+                self.hotkey_buttons[action] = button
 
-        self.label4 = customtkinter.CTkLabel(master = self, text = "", image = mute_image)
-        self.label4.grid(row = 6, column = 0, padx = (35,0), pady = 2, sticky = "w")
+        def build_settings(self):
+            frame = self.settings_frame
+            frame.grid_columnconfigure(1, weight=1)
+            self.settings_title = ctk.CTkLabel(frame, text="", font=("Moderustic Bold", 18))
+            self.settings_title.grid(row=0, column=0, columnspan=2, pady=12)
+            ctk.CTkButton(frame, text="←", width=32, command=lambda: self.show_settings(False)).grid(row=0, column=1, sticky="e", padx=8)
+            self.theme_label = ctk.CTkLabel(frame, text="")
+            self.theme_label.grid(row=1, column=0, padx=10, pady=12)
+            self.theme_menu = LeftOpeningOptionMenu(frame, values=list(themes), command=self.set_theme)
+            self.theme_menu.set(preferences.theme)
+            self.theme_menu.grid(row=1, column=1, padx=10, pady=12)
+            self.language_label = ctk.CTkLabel(frame, text="")
+            self.language_label.grid(row=2, column=0, padx=10, pady=12)
+            self.language_menu = ctk.CTkOptionMenu(frame, values=list(translations), command=self.update_language)
+            self.language_menu.set(preferences.language)
+            self.language_menu.grid(row=2, column=1, padx=10, pady=12)
+            self.restart_label = ctk.CTkLabel(frame, text="")
+            self.restart_label.grid(row=3, column=0, padx=10, pady=12)
+            button = ctk.CTkButton(frame, text="", command=lambda: self.capture("keybind_restart"))
+            button.grid(row=3, column=1, padx=10, pady=12)
+            self.hotkey_buttons["keybind_restart"] = button
+            self.startup_value = ctk.BooleanVar(value=False)
+            self.startup_checkbox = ctk.CTkCheckBox(frame, text="", variable=self.startup_value, command=self.toggle_startup)
+            self.startup_checkbox.grid(row=4, column=0, columnspan=2, padx=14, pady=20, sticky="w")
+            try:
+                self.startup_value.set(self.startup.is_enabled())
+            except OSError:
+                log.exception("Startup status unavailable")
+                self.startup_checkbox.configure(state="disabled")
 
-        self.button2 = customtkinter.CTkButton(master=self, text=keybind_mute.upper(), width=170, height=50, font = ("Moderustic Bold",17), command=self.button2_event)
-        self.button2.grid(row = 6, column = 1, pady = 2, padx = (0,10), sticky = "w")
+        def show_settings(self, show):
+            self.cancel_capture()
+            self.main_frame.pack_forget()
+            self.settings_frame.pack_forget()
+            (self.settings_frame if show else self.main_frame).pack(fill="both", expand=True)
 
-        self.settings_button = customtkinter.CTkButton(master = self, image= settings_image, command = self.toggle_ui_visibility, text = "", height=25, width=25, fg_color="transparent")
-        self.settings_button.grid(row = 0, column = 0 ,pady = 8, padx = 10, sticky = "e",  columnspan=2)
+        def update_language(self, choice, persist=True):
+            preferences.language = choice
+            for widget, name in ((self.intensity, "intensity"), (self.relative_switch, "percentage"),
+                                 (self.settings_title, "settings"), (self.theme_label, "theme"),
+                                 (self.language_label, "language"), (self.restart_label, "restart"),
+                                 (self.startup_checkbox, "startup")):
+                widget.configure(text=self.text(name))
+            self.update_labels()
+            if self.tray:
+                self.tray.update_menu()
+            if persist:
+                self.schedule_save()
 
-        self.show_ui_button = customtkinter.CTkButton(master = self, image= back_image, command = self.toggle_ui_visibility, text = "", height=25, width=25, fg_color="transparent")
-        self.show_ui_button.grid(row = 0, column = 0 ,pady = 8, padx = 10, sticky = "e",  columnspan=2)
-        self.show_ui_button.grid_remove()
-        
-        self.settings_label = customtkinter.CTkLabel(master = self, text = "Настройки", font = ("Moderustic Bold",17))
-        self.settings_label.grid(row = 0, column = 0, padx = 5, pady = 5, sticky = "ew", columnspan=2)
-        self.settings_label.grid_remove()
+        def update_labels(self):
+            value = preferences.decrease_percentage
+            self.value_label.configure(text=f"{value}%" if preferences.checkbox_state else str(value))
+            for action, button in self.hotkey_buttons.items():
+                button.configure(text=getattr(preferences, action).upper())
 
-        self.settings_label1 = customtkinter.CTkLabel(master = self, text = "Тема:", font = ("Moderustic Bold",14))
-        self.settings_label1.grid(row = 1, column = 0, pady = 35, sticky = "ew")
-        self.settings_label1.grid_remove()
+        def slider_event(self, value):
+            preferences.decrease_percentage = round(value)
+            self.update_labels()
+            self.schedule_save()
 
-        self.theme_combobox = customtkinter.CTkOptionMenu(master=self, values=["Dark Blue", "Dark Purple", "Dark Brown", 
-                                                                            "Dark Green", "Coffee", "Dark Red", "White Red", 
-                                                                            "Autumn", "Dark Metal", "Light Metal", "Dark Blue", 
-                                                                            "Dark Orange", "Light Orange", "Dark Carrot", "Light Carrot", 
-                                                                            "Dark Cherry", "Light Cherry", "Dark Pink", "Light Pink"], 
-                                                                            command=self.set_theme, font = ("Moderustic Bold",14),
-                                                                            dropdown_font = ("Moderustic Medium",13), anchor = 'center')
-        self.theme_combobox.grid(row = 1, column = 1, pady = 35, padx = 10, sticky = "ew")
-        self.theme_combobox.grid_remove()
+        def switch_event(self):
+            preferences.checkbox_state = bool(self.relative.get())
+            self.update_labels()
+            self.schedule_save()
 
-        self.settings_label2 = customtkinter.CTkLabel(master = self, text = "Язык:", font = ("Moderustic Bold",14))
-        self.settings_label2.grid(row = 2, column = 0, pady = 2, sticky = "ew")
-        self.settings_label2.grid_remove()
-        
-        self.lang_combobox = customtkinter.CTkOptionMenu(master=self, values=["Русский", "English", "Українська"], command=self.update_language, font = ("Moderustic Bold",14), dropdown_font = ("Moderustic Medium",13), anchor = 'center')
-        self.lang_combobox.grid(row = 2, column = 1, pady = 2, padx = 10, sticky = "ew")
-        self.lang_combobox.grid_remove()
+        def schedule_save(self):
+            if self.save_job is not None:
+                self.after_cancel(self.save_job)
+            self.save_job = self.after(350, self.save_now)
 
-        self.settings_label3 = customtkinter.CTkLabel(master = self, text = "Клавиша\n перезапуска:", font = ("Moderustic Bold",14))
-        self.settings_label3.grid(row = 3, column = 0, pady = 27, sticky = "ew")
-        self.settings_label3.grid_remove()
+        def save_now(self):
+            if self.save_job is not None:
+                self.after_cancel(self.save_job)
+                self.save_job = None
+            try:
+                store.save(preferences)
+                self.save_error_shown = False
+                return True
+            except OSError:
+                log.exception("Settings could not be saved")
+                if not self.save_error_shown:
+                    self.save_error_shown = True
+                    self.error(self.text("save_error"))
+                return False
 
-        self.settings_button1 = customtkinter.CTkButton(master=self, text=keybind_restart.upper(), width=178, height=30, font = ("Moderustic Bold",17), command=self.settings_button1_event)
-        self.settings_button1.grid(row = 3, column = 1, pady = 27, padx  = (0,10), sticky = "e")
-        self.settings_button1.grid_remove()
+        def toggle_startup(self):
+            try:
+                self.startup.set_enabled(bool(self.startup_value.get()))
+                if self.startup_value.get() and self.startup.disabled_by_windows():
+                    messagebox.showinfo("S0AC", self.text("startup_blocked"), parent=self)
+            except OSError as error:
+                log.exception("Startup change failed")
+                self.error(str(error))
+            finally:
+                try:
+                    self.startup_value.set(self.startup.is_enabled())
+                except OSError:
+                    self.startup_value.set(False)
+                    self.startup_checkbox.configure(state="disabled")
 
-        self.default_widgets = [self.header, self.label1, self.slider, self.label2, self.switch, self.label3, self.button, self.label4, self.button2, self.settings_button]
-        self.settings_widgets = [self.show_ui_button, self.settings_label, self.theme_combobox, self.settings_label1, self.settings_label2, self.lang_combobox, self.settings_label3, self.settings_button1]
-
-    def slider_event(self, value):
-        global decrease_percentage
-        slider_data = math.ceil(value)
-        decrease_percentage = slider_data
-        if checkbox_state:
-            self.label2.configure(text = f"{slider_data}%")
-        else:
-            self.label2.configure(text = slider_data)
-        save_hotkeys()
-
-    def switch_event(self):
-        global checkbox_state
-        if self.switch_var.get() == "1":
-            checkbox_state = True
-            self.label2.configure(text = f"{decrease_percentage}%")
-        else:
-            checkbox_state = False
-            self.label2.configure(text = decrease_percentage)
-        save_hotkeys()
-    
-    def button1_event(self):
-        rewrite_decrease(self)
-        update_buttons(self)
-
-    def button2_event(self):
-        rewrite_mute(self)
-        update_buttons(self)
-
-    def settings_button1_event(self):
-        rewrite_restart(self)
-        update_buttons(self)
-
-    def hide_window(self):
-        self.withdraw()
-        create_tray_icon()
-
-    def show_window(self):
-        self.deiconify()
-        if tray_icon:
-            tray_icon.stop()
-
-    def toggle_ui_visibility(self):
-        if self.settings_button.winfo_viewable():
-            for widget in self.default_widgets:
-                widget.grid_remove()
-            for widget in self.settings_widgets:
-                widget.grid()
-            self.show_ui_button.lift()
-        elif self.show_ui_button.winfo_viewable():
-            for widget in self.settings_widgets:
-                widget.grid_remove()
-            for widget in self.default_widgets:
-                widget.grid()
-            self.settings_button.lift()
-
-    def update_language(self, choice):
-        global language
-        language = choice
-        self.label1.configure(text=translations[language]["intensity"])
-        self.switch.configure(text=translations[language]["percentage"])
-        self.settings_label.configure(text=translations[language]["settings"])
-        self.settings_label1.configure(text=translations[language]["theme"])
-        self.settings_label2.configure(text=translations[language]["language"])
-        self.settings_label3.configure(text=translations[language]["restart"])
-        save_hotkeys()
-
-    def restart(self):
-        self.destroy()
-        python = sys.executable
-        os.execl(python, python, *sys.argv)
-
-    def set_theme(self, choice, restart = True):
-        global theme
-        theme = choice
-        if theme in white_themes:
-            customtkinter.set_appearance_mode("light")
-        else:
-            customtkinter.set_appearance_mode("dark")
-        try:
-            new_theme = get_path(f"themes/{themes[theme]}")
-            customtkinter.set_default_color_theme(new_theme)
-            self.update()
-            save_hotkeys()
-            if restart == True:
+        def set_theme(self, choice):
+            previous = preferences.theme
+            preferences.theme = choice
+            if self.save_now():
                 self.restart()
-        except Exception as E:
-            print (E)
-        
-        
-
-class AudioController():
-    '''Методы аудиоконтроллера, ведущие всё взаимодействие со звуком'''
-    def __init__(self, process_name):
-        self.process_name = process_name
-        self.volume = self.process_volume()
-
-    def process_volume(self):
-        '''Определение процесса и его громкости'''
-        comtypes.CoInitialize()
-        sessions = AudioUtilities.GetAllSessions()
-        for session in sessions:
-            interface = session.SimpleAudioVolume
-            if session.Process and session.Process.name() == self.process_name:
-                print("Current process volume:", interface.GetMasterVolume())  # debug
-                return interface.GetMasterVolume()
-            
-    def increase_volume(self, decibels):
-        '''Метод повышения громкости приложения в фокусе'''
-        comtypes.CoInitialize()
-        sessions = AudioUtilities.GetAllSessions()
-        for session in sessions:
-            interface = session.SimpleAudioVolume
-            if session.Process and session.Process.name() == self.process_name:
-                self.volume = min(1.0, self.volume + decibels)
-                interface.SetMasterVolume(self.volume, None)
-                print("Volume raised to", self.volume)  # debug
-
-    def decrease_volume(self, decibels):
-        '''Метод приглушения приложения в фокусе'''
-        comtypes.CoInitialize()
-        sessions = AudioUtilities.GetAllSessions()
-        for session in sessions:
-            interface = session.SimpleAudioVolume
-            if session.Process and session.Process.name() == self.process_name:
-                self.volume = max(0.0, self.volume - decibels)
-                interface.SetMasterVolume(self.volume, None)
-                print("Volume reduced to", self.volume)  # debug
-
-    def mute(self):
-        '''Метод полного заглушения приложения в фокусе'''
-        comtypes.CoInitialize()
-        sessions = AudioUtilities.GetAllSessions()
-        for session in sessions:
-            interface = session.SimpleAudioVolume
-            if session.Process and session.Process.name() == self.process_name:
-                interface.SetMute(1, None)
-                print(self.process_name, "has been muted.")  # debug
-
-    def unmute(self):
-        '''Метод снятия заглушения приложения в фокусе'''
-        comtypes.CoInitialize()
-        sessions = AudioUtilities.GetAllSessions()
-        for session in sessions:
-            interface = session.SimpleAudioVolume
-            if session.Process and session.Process.name() == self.process_name:
-                interface.SetMute(0, None)
-                print(self.process_name, "has been unmuted.")  # debug
-
-    def set_volume(self, decibels):
-        sessions = AudioUtilities.GetAllSessions()
-        for session in sessions:
-            interface = session.SimpleAudioVolume
-            if session.Process and session.Process.name() == self.process_name:
-                # only set volume in the range 0.0 to 1.0
-                self.volume = min(1.0, max(0.0, decibels))
-                interface.SetMasterVolume(self.volume, None)
-                print("Volume set to", self.volume)  # debug
-
-
-def get_current_process():
-    '''Функция получения процесса на переднем плане'''
-    pid = win32process.GetWindowThreadProcessId(win32gui.GetForegroundWindow())
-    current_process = psutil.Process(pid[-1]).name()
-    print("current process is:",current_process) # debug
-    return current_process
-
-def write_hotkey():
-    '''Обработка считывания горячей клавиши'''
-    key = keyboard.read_hotkey()
-    print(key) #debug
-    return key 
-
-def save_hotkeys():
-    '''Обработка сохранения данных мута, приглушения и процентажа приглушения в файл'''
-    try:
-        with open(file_path, "wt") as file:
-            file.write(f"{keybind_mute}\n{keybind_decrease}\n{decrease_percentage}\n{checkbox_state}\n{language}\n{theme}\n{keybind_restart}")
-        file.close()
-    except:
-        print("Ошибка записи")
-
-def rewrite_mute(gui):
-    '''Перезапись горячей клавиши мута'''
-    global keybind_mute
-    global keybind_decrease
-    global keybind_restart
-    if keybind_mute in keyboard._hotkeys:
-        keyboard.remove_hotkey(keybind_mute)
-    print("Введите клавишу для бинда:") # debug
-    keybind_mute = write_hotkey()
-    if keybind_mute == keybind_decrease:
-        if keybind_decrease in keyboard._hotkeys:
-            keyboard.remove_hotkey(keybind_decrease)
-            keybind_decrease = "UNMAPPED"
-    if keybind_mute == keybind_restart:
-        if keybind_restart in keyboard._hotkeys:
-            keyboard.remove_hotkey(keybind_restart)
-            keybind_restart = "UNMAPPED"
-    try:
-        keyboard.add_hotkey(keybind_mute, mute_app)
-    except Exception as e:
-        print(e) #debug TBD: Обработка исключения с неправильно введенной клавишей
-    save_hotkeys()
-    update_buttons(gui)
-    print(f"Keybind_decrease: {keybind_decrease}, Keybind_mute: {keybind_mute}, Keybind_restart: {keybind_restart}") # DEBUG
-
-def rewrite_decrease(gui):
-    '''Перезапись горячей клавиши приглушения'''
-    global keybind_decrease
-    global keybind_mute
-    global keybind_restart
-    if keybind_decrease in keyboard._hotkeys:
-        keyboard.remove_hotkey(keybind_decrease)
-    print("Введите клавишу для бинда:") # debug
-    keybind_decrease = write_hotkey()
-    if keybind_decrease == keybind_mute:
-        if keybind_mute in keyboard._hotkeys:
-            keyboard.remove_hotkey(keybind_mute)
-            keybind_mute = "UNMAPPED"
-    if keybind_decrease == keybind_restart:
-        if keybind_restart in keyboard._hotkeys:
-            keyboard.remove_hotkey(keybind_restart)
-            keybind_restart = "UNMAPPED"
-    try:
-        keyboard.add_hotkey(keybind_decrease, decrease_volume_by_percentage)
-    except Exception as e:
-        print(e) #debug TBD: Обработку исключения с неправильно введенной клавишей
-    save_hotkeys()
-    update_buttons(gui)
-    print(f"Keybind_decrease: {keybind_decrease}, Keybind_mute: {keybind_mute}, Keybind_restart: {keybind_restart}") # DEBUG
-
-def rewrite_restart(gui):
-    global keybind_restart
-    global keybind_mute
-    global keybind_decrease
-    if keybind_restart in keyboard._hotkeys:
-        keyboard.remove_hotkey(keybind_restart)
-    print("Введите клавишу для бинда:") # debug
-    keybind_restart = write_hotkey()
-    if keybind_restart == keybind_decrease:
-        if keybind_decrease in keyboard._hotkeys:
-            keyboard.remove_hotkey(keybind_decrease)
-            keybind_decrease = "UNMAPPED"
-    if keybind_restart == keybind_mute:
-        if keybind_mute in keyboard._hotkeys:
-            keyboard.remove_hotkey(keybind_mute)
-            keybind_mute = "UNMAPPED"
-    try:
-        keyboard.add_hotkey(keybind_restart, restart)
-    except Exception as e:
-        print(e) #debug TBD: Обработка исключения с неправильно введенной клавишей
-    save_hotkeys()
-    update_buttons(gui)
-    print(f"Keybind_decrease: {keybind_decrease}, Keybind_mute: {keybind_mute}, Keybind_restart: {keybind_restart}") # DEBUG
-
-def restart():
-    python = sys.executable
-    os.execl(python, python, *sys.argv)
-
-def update_buttons(guiname):
-    guiname.button.configure(text = str(keybind_decrease.upper()))
-    guiname.button2.configure(text = str(keybind_mute.upper()))
-    guiname.settings_button1.configure(text = str(keybind_restart.upper()))
-
-def add_to_dict(my_dict, key, value):
-    '''Добавление элемента в словарь'''
-    my_dict[key] = value
-
-def decrease_volume_by_percentage():
-    '''Понижение звука на определенный процент и запоминание, приглушено ли приложение'''
-    try:
-        process_id = get_current_process()
-        audio_controller = AudioController(process_id)
-        temp_percentage = round(float(decrease_percentage)*round(audio_controller.process_volume(),1)/100,1)
-        if volumedict.get(str(process_id)) == 0:
-            if checkbox_state == True:
-                audio_controller.increase_volume(pvolumedict.get(str(process_id)))
             else:
-                audio_controller.increase_volume(int(decrease_percentage)/100)
-            add_to_dict(volumedict, process_id, 1)
-            add_to_dict(pvolumedict,process_id, temp_percentage)
-        elif volumedict.get(str(process_id)) == 1:
-            if checkbox_state == True:
-                audio_controller.decrease_volume(temp_percentage)
+                preferences.theme = previous
+                self.theme_menu.set(previous)
+
+        def bind_initial_hotkeys(self):
+            failures = []
+            for action in self.hotkeys.callbacks:
+                try:
+                    self.hotkeys.bind(action, getattr(preferences, action))
+                except Exception:
+                    log.warning("Invalid/conflicting hotkey: %s", action, exc_info=True)
+                    failures.append(action)
+            for action in failures:
+                try:
+                    fallback = getattr(Settings(), action)
+                    self.hotkeys.bind(action, fallback)
+                    setattr(preferences, action, fallback)
+                except Exception:
+                    setattr(preferences, action, "UNMAPPED")
+            self.update_labels()
+
+        def capture(self, action):
+            self.cancel_capture()
+            serial = self.capture_serial
+            self.hotkey_buttons[action].configure(text=self.text("capture"))
+            try:
+                self.hotkeys.capture(lambda key: self.post(lambda: self.finish_capture(action, key, serial)))
+                self.capture_job = self.after(15000, self.cancel_capture)
+            except Exception as error:
+                log.exception("Hotkey capture failed")
+                self.update_labels()
+                self.error(str(error))
+
+        def finish_capture(self, action, key, serial):
+            if serial != self.capture_serial:
+                return
+            self.cancel_capture()
+            if key:
+                try:
+                    self.hotkeys.bind(action, key)
+                    setattr(preferences, action, key)
+                    self.schedule_save()
+                except Exception:
+                    log.exception("Hotkey edit rejected")
+                    self.error(self.text("hotkey_error"))
+            self.update_labels()
+
+        def cancel_capture(self):
+            self.capture_serial += 1
+            if self.capture_job is not None:
+                self.after_cancel(self.capture_job)
+                self.capture_job = None
+            self.hotkeys.cancel_capture()
+            if hasattr(self, "hotkey_buttons"):
+                self.update_labels()
+
+        def audio_action(self, action):
+            try:
+                window = win32gui.GetForegroundWindow()
+                if not window:
+                    return
+                _, pid = win32process.GetWindowThreadProcessId(window)
+                name = psutil.Process(pid).name()
+                log.info("Audio request: action=%s pid=%s process=%s", action, pid, name)
+                self.worker.submit(action, name, preferences.decrease_percentage, preferences.checkbox_state)
+            except (psutil.Error, OSError):
+                log.warning("Focused process disappeared/inaccessible", exc_info=True)
+
+        def post(self, callback):
+            if not self.closing:
+                self.events.put(callback)
+
+        def poll(self):
+            if self.closing:
+                return
+            if instance.show_requested():
+                self.show_window()
+            for _ in range(32):
+                try:
+                    callback = self.events.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    callback()
+                except Exception:
+                    log.exception("UI callback failed")
+                if self.closing:
+                    return
+            self.after(50, self.poll)
+
+        def create_tray(self):
+            if self.tray_failed.is_set():
+                return False
+            if self.tray:
+                return True
+            try:
+                try:
+                    with Image.open(RESOURCE_DIR / "images" / "icon.ico") as source:
+                        image = source.copy()
+                except OSError:
+                    image = Image.new("RGBA", (32, 32), "#5a5ad2")
+                self.tray = pystray.Icon("S0AC", image, "S0 Audio Controls", pystray.Menu(
+                    pystray.MenuItem(lambda item: self.text("expand"), lambda icon, item: self.post(self.show_window), default=True),
+                    pystray.MenuItem(lambda item: self.text("exit"), lambda icon, item: self.post(self.shutdown)),
+                ))
+                icon = self.tray
+
+                def tray_loop():
+                    try:
+                        # Windows supports Icon.run on a worker. Its setup thread
+                        # inherits daemon=True, so failed native initialization
+                        # cannot leave a non-daemon thread blocking process exit.
+                        icon.run()
+                    except Exception:
+                        log.exception("Native tray loop failed")
+                        self.tray_failed.set()
+                        self.post(self.show_window)
+
+                threading.Thread(target=tray_loop, name="S0AC-tray", daemon=True).start()
+                self.after(1000, self.verify_tray)
+                return True
+            except Exception:
+                log.exception("Tray unavailable; keeping window accessible")
+                if self.tray:
+                    self.tray.stop()
+                self.tray = None
+                return False
+
+        def verify_tray(self):
+            # Native tray initialization is asynchronous; its failure must not hide the UI.
+            if not self.closing and (self.tray is None or not self.tray.visible):
+                self.tray_failed.set()
+                log.warning("Tray did not become visible; showing window")
+                self.show_window()
+
+        def notify_hidden(self):
+            if self.notified or not self.tray:
+                return
+            self.notified = True
+            try:
+                self.tray.notify(self.text("notification"), "S0 AudioControls")
+            except Exception:
+                log.info("Tray notifications unavailable", exc_info=True)
+
+        def hide_window(self):
+            self.cancel_capture()
+            if self.create_tray():
+                self.withdraw()
+                self.notify_hidden()
             else:
-                audio_controller.decrease_volume(int(decrease_percentage)/100)
-            add_to_dict(volumedict, process_id, 0)
-            add_to_dict(pvolumedict,process_id, temp_percentage)
-        else:
-            if checkbox_state == True:
-                audio_controller.decrease_volume(temp_percentage)
-            else:
-                audio_controller.decrease_volume(int(decrease_percentage)/100)
-            add_to_dict(volumedict, process_id, 0)
-            add_to_dict(pvolumedict,process_id, temp_percentage)
-    except Exception as e:
-        print(f"Ошибка понижения звука: {e}") # debug
-        
-def mute_app():
-        '''Заглушение звука и запоминание, в муте ли приложение'''
+                self.show_window()
+
+        def on_unmap(self, event):
+            if event.widget is self and not self.closing and self.state() == "iconic":
+                self.after_idle(self.hide_window)
+
+        def show_window(self):
+            self.deiconify()
+            self.state("normal")
+            self.lift()
+            self.focus_force()
+
+        def error(self, message):
+            self.show_window()
+            messagebox.showerror("S0AC — " + self.text("error"), message, parent=self)
+
+        def report_callback_exception(self, kind, value, trace):
+            log.error("Tk callback failed", exc_info=(kind, value, trace))
+            self.error(str(value))
+
+        def restart(self):
+            if not self.closing:
+                self.restart_requested = True
+                self.shutdown()
+
+        def shutdown(self):
+            if self.closing:
+                return
+            self.closing = True
+            self.cancel_capture()
+            self.save_now()
+            self.quit()
+
+        def cleanup(self):
+            self.closing = True
+            for operation in (self.hotkeys.close, self.worker.close,
+                              self.tray.stop if self.tray else lambda: None, self.destroy):
+                try:
+                    operation()
+                except Exception:
+                    log.exception("Cleanup operation failed")
+            self.tray = None
+
+    app = None
+    restart_requested = False
+    try:
+        app = App()
+        if on_ready is not None:
+            app.after(1200, lambda: on_ready(app))
+        app.mainloop()
+        restart_requested = app.restart_requested
+    finally:
         try:
-            process_id = get_current_process()
-            audio_controller = AudioController(process_id)
-            if muteddict.get(process_id) == 0:
-                audio_controller.mute()
-                add_to_dict(muteddict, process_id, 1)
-            elif muteddict.get(process_id) == 1:
-                audio_controller.unmute()
-                add_to_dict(muteddict, process_id, 0)
-            else:
-                audio_controller.mute()
-                add_to_dict(muteddict, process_id, 1)
-        except:
-            print("Ошибка мута приложения") # debug
+            if app is not None:
+                app.cleanup()
+        finally:
+            instance.close()
+    if restart_requested:
+        spawn_independent(arguments=restart_arguments, cwd=APP_DIR)
+    return restart_requested
 
-def on_closing(gui):
-    global on_first_start
-    '''Функция сворачивания окна в трей при закрытии'''
-    gui.withdraw()
-    if on_first_start == True:
-            show_notification()
-            on_first_start = False
-    create_tray_icon(gui)
-
-def create_tray_icon(gui):
-    '''Создание трей-меню с функциями развернуть и выйти'''
-    def show_app(icon, item):
-        gui.deiconify()
-        gui.attributes('-topmost', True)
-        gui.attributes('-topmost', False)
-        gui.focus_force()
-        icon.stop()
-
-    def quit_app(icon, item):
-        icon.stop()
-        gui.quit()
-
-    tray_icon_image = PIL.Image.open(icon_path)
-    icon = pystray.Icon("audio_control", tray_icon_image, menu=pystray.Menu(
-        pystray.MenuItem(translations[language]["expand"], show_app),
-        pystray.MenuItem(translations[language]["exit"], quit_app)))
-    icon.run()
-
-def show_notification():
-    notification.notify(
-        title="S0 AudioControls",
-        message=translations[language]["notification"],
-        app_icon=icon_path,
-        timeout = 1
-    )
-
-
-def load_settings():
-    '''Загрузка настроек из файла'''
-    global keybind_mute, keybind_decrease, decrease_percentage, checkbox_state, language, theme, keybind_restart
-    try:
-        with open(file_path, "r") as file:
-            lines = file.readlines()
-        keybind_mute = lines[0].strip()
-        keybind_decrease = lines[1].strip()
-        decrease_percentage = lines[2].strip()
-        checkbox_state = ast.literal_eval(lines[3].strip())
-        language = lines[4].strip()
-        theme = lines[5].strip()
-        keybind_restart  = lines[6].strip()
-        keyboard.add_hotkey(keybind_decrease, decrease_volume_by_percentage)
-        keyboard.add_hotkey(keybind_mute, mute_app)
-        keyboard.add_hotkey(keybind_restart, restart)
-    except Exception as E:
-        print(f"Проблемы с открытием файла, устанавливаю дефолтные значения. Ошибка:\n{E}") # debug
-        keybind_mute = "f11"
-        keybind_decrease = "f10"
-        decrease_percentage = 20
-        checkbox_state = False
-        language = "English"
-        theme = "Dark Metal"
-        keybind_restart = "f12"
-        save_hotkeys()
-
-
-def main():
-    print("START") # debug
-    load_settings()
-    gui = Gui()
-    gui.focus_force()
-    gui.update_language(choice=language)
-    gui.lang_combobox.set(language)
-    gui.set_theme(choice = theme, restart = False)
-    gui.theme_combobox.set(theme)
-    on_closing(gui)
-    gui.mainloop()
 
 if __name__ == "__main__":
-    
-    main()
+    ensure_standard_streams()
+    try:
+        configure_logging()
+        run()
+    except Exception as error:
+        log.exception("S0AC could not start")
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, f"S0AC could not start:\n{error}\n\nLog: {DATA_DIR / 's0ac.log'}", "S0AC", 16)
+        except Exception:
+            pass
+        sys.exit(1)
