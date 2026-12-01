@@ -1,7 +1,0 @@
-f11
-f10
-50
-True
-English
-Dark Metal
-f12
