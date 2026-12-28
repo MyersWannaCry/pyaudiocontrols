@@ -1,0 +1,46 @@
+name: Publish S0AC 1.4.0
+on:
+  push:
+    branches: ['release/1.4.0']
+    paths: ['.github/workflows/release-1.4.0.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'MyersWannaCry/pyaudiocontrols'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b81c5e1c5f42b19078692944e9d5c505b4d412f4
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          architecture: x64
+      - run: python -m pip install -r requirements.txt pyinstaller==6.22.3
+      - run: python -m unittest test_controls test_startup
+      - name: Build and package Windows x64
+        shell: pwsh
+        run: |
+          @'
+          VSVersionInfo(ffi=FixedFileInfo(filevers=(1,4,0,0),prodvers=(1,4,0,0),mask=0x3f,flags=0,OS=0x40004,fileType=1,subtype=0,date=(0,0)),
+          kids=[StringFileInfo([StringTable('040904B0',[StringStruct('FileDescription','S0 Audio Controls'),StringStruct('ProductName','S0AC'),StringStruct('OriginalFilename','S0AC.exe'),StringStruct('FileVersion','1.4.0'),StringStruct('ProductVersion','1.4.0')])]),VarFileInfo([VarStruct('Translation',[1033,1200])])])
+          '@ | Set-Content version.txt
+          python -m PyInstaller --onefile --windowed --name S0AC --version-file version.txt --icon images/icon.ico --collect-all customtkinter --add-data "fonts:fonts" --add-data "themes:themes" --add-data "images/*.png:images" --add-data "images/icon.ico:images" --hidden-import pystray._win32 main.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -LiteralPath dist/S0AC.exe -DestinationPath S0AC-1.4.0.zip
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          @'
+          Download S0AC-1.4.0.zip, extract S0AC.exe into its permanent folder and run it. Python is not required. If you are upgrading from 1.3 or earlier, exit the old copy from the tray first.
+          
+          - Recover temporary volume reductions after a crash or reboot.
+          - Set a volume-up hotkey and step in Settings. Hold Esc for one second when assigning a key to clear it.
+          - Switch themes without restarting. The window scales with the display.
+          - Move an existing Windows startup entry to the new executable without enabling startup if it was off.
+          '@ | Set-Content notes.md
+          gh release create release1.4.0 S0AC-1.4.0.zip --target b81c5e1c5f42b19078692944e9d5c505b4d412f4 --title "S0AC 1.4.0" --notes-file notes.md
