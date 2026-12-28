@@ -23,6 +23,7 @@ class Settings:
     increase_percentage: int = 10
     game_mode: bool = False
     always_on_top: bool = False
+    auto_update: bool = False
 
 
 def data_directory():
@@ -53,6 +54,8 @@ class SettingsStore:
         step = raw.get("increase_percentage")
         if type(step) is int and 1 <= step <= 100:
             result.increase_percentage = step
+        if type(raw.get("auto_update")) is bool:
+            result.auto_update = raw["auto_update"]
         if type(raw.get("always_on_top")) is bool:
             result.always_on_top = raw["always_on_top"]
         if type(raw.get("game_mode")) is bool:

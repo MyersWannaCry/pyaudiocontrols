@@ -18,7 +18,7 @@ log = logging.getLogger("S0AC")
 
 WIDGET_WIDTH = 320
 MAIN_HEIGHT = 208
-SETTINGS_HEIGHT = 394
+SETTINGS_HEIGHT = 470
 EDGE_GAP = 12
 
 
@@ -55,6 +55,7 @@ def configure_logging(directory=DATA_DIR):
 
 def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments=None):
     ensure_standard_streams()
+    import updates
     import comtypes
     import customtkinter as ctk
     import keyboard
@@ -111,9 +112,11 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
         finally:
             instance.close()
         return
+    # A replacement binary must finish initialization before claiming startup.
+    updating = packaged and "--updated" in sys.argv
     startup_editable = True
     try:
-        if packaged and (not automatic or startup.is_enabled()):
+        if packaged and not updating and (not automatic or startup.is_enabled()):
             startup_editable = startup.migrate()
         else:
             startup_editable = startup.version >= startup.latest()[0]
@@ -171,6 +174,10 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             self.capture_serial = 0
             self.images = []
             self.tray_failed = threading.Event()
+            self.update_state = "unchecked"
+            self.update_version = ""
+            self.update_busy = False
+            self.update_generation = 0
             self.startup = startup
             engine = AudioEngine(AudioUtilities.GetAllSessions, data_dir / "recovery.json",
                                  lambda: AudioUtilities.GetSpeakers().id)
@@ -226,6 +233,14 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             except Exception:
                 log.exception("Shutdown notifications unavailable")
             self.after(50, self.poll)
+            if packaged and len(sys.argv) == 3 and sys.argv[1] in ("--updated", "--update-failed"):
+                self.update_state = "installed" if sys.argv[1] == "--updated" else "install_error"
+                self.update_version = VERSION_TEXT
+                self.refresh_updates()
+                self.after(15000, updates.discard, APP_DIR / Path(sys.argv[2]).name)
+                self.after(6 * 3600_000, self.periodic_check)
+            else:
+                self.after(3000, self.periodic_check)
             if self.create_tray():
                 self.after(200, self.notify_hidden)
             else:
@@ -400,6 +415,15 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             self.topmost_checkbox = ctk.CTkCheckBox(frame, text="", variable=self.topmost_value,
                                                     command=self.toggle_topmost)
             self.topmost_checkbox.place(relx=.06, rely=362 / SETTINGS_HEIGHT, anchor="w")
+            self.auto_value = ctk.BooleanVar(value=preferences.auto_update)
+            self.auto_checkbox = ctk.CTkCheckBox(frame, text="", variable=self.auto_value,
+                                                command=self.toggle_updates)
+            self.auto_checkbox.place(relx=.06, rely=398 / SETTINGS_HEIGHT, anchor="w")
+            self.update_status = ctk.CTkLabel(frame, text="", font=("Segoe UI", 12), justify="left",
+                                              wraplength=169, anchor="w")
+            self.update_status.place(relx=.06, rely=439 / SETTINGS_HEIGHT, relwidth=.54, anchor="w")
+            self.check_button = ctk.CTkButton(frame, text="", width=105, command=self.check_updates)
+            self.check_button.place(relx=.94, rely=439 / SETTINGS_HEIGHT, anchor="e")
             try:
                 self.startup_value.set(self.startup.is_enabled())
                 if not startup_editable:
@@ -452,6 +476,7 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                                  (self.topmost_checkbox, "always_on_top")):
                 widget.configure(text=self.text(name))
             self.update_labels()
+            self.refresh_updates()
             if self.tray:
                 self.tray.update_menu()
             if persist:
@@ -499,6 +524,100 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                     self.save_error_shown = True
                     self.error(self.text("save_error"))
                 return False
+
+        def refresh_updates(self):
+            self.auto_checkbox.configure(text=self.text("auto_update"))
+            self.check_button.configure(text=self.text("check_updates"),
+                                        state="disabled" if self.update_busy else "normal")
+            self.update_status.configure(text=self.text(self.update_state).format(self.update_version))
+
+        def toggle_updates(self):
+            previous = preferences.auto_update
+            preferences.auto_update = bool(self.auto_value.get())
+            if not self.save_now():
+                preferences.auto_update = previous
+                self.auto_value.set(previous)
+                return
+            self.update_generation += 1
+            self.update_busy = False
+            self.update_state = "unchecked"
+            self.refresh_updates()
+            if preferences.auto_update:
+                self.check_updates()
+
+        def periodic_check(self):
+            if not self.closing:
+                if preferences.auto_update:
+                    self.check_updates()
+                self.after(6 * 3600_000, self.periodic_check)
+
+        def check_updates(self):
+            if self.closing or self.update_busy:
+                return
+            self.update_busy = True
+            self.update_state = "checking"
+            self.refresh_updates()
+            token = self.update_generation
+
+            def check():
+                try:
+                    release = updates.latest_release()
+                except Exception:
+                    log.exception("Release check failed")
+                    self.post(lambda: self.finish_check(token, "check_error"))
+                    return
+                self.post(lambda: self.release_found(token, release))
+
+            threading.Thread(target=check, name="S0AC-check", daemon=True).start()
+
+        def finish_check(self, token, state):
+            if token == self.update_generation:
+                self.update_busy = False
+                self.update_state = state
+                self.refresh_updates()
+
+        def release_found(self, token, release):
+            if token != self.update_generation:
+                return
+            self.update_version = release.text
+            if release.version <= VERSION:
+                self.finish_check(token, "up_to_date" if release.version == VERSION else "ahead")
+                return
+            if not packaged or not preferences.auto_update:
+                self.finish_check(token, "available")
+                return
+            self.update_state = "downloading"
+            self.refresh_updates()
+
+            def prepare():
+                try:
+                    stage, checksum = updates.download(release, Path(sys.executable))
+                except Exception:
+                    log.exception("Cannot prepare update")
+                    self.post(lambda: self.finish_check(token, "download_error"))
+                    return
+                if self.closing or token != self.update_generation:
+                    updates.discard(stage)
+                else:
+                    self.post(lambda: self.apply_update(token, stage, checksum))
+
+            threading.Thread(target=prepare, name="S0AC-download", daemon=True).start()
+
+        def apply_update(self, token, stage, checksum):
+            if token != self.update_generation or not preferences.auto_update:
+                updates.discard(stage)
+                return
+            try:
+                if not self.save_now():
+                    raise OSError("Settings could not be saved before updating")
+                spawn_independent([str(stage / "installer.exe"), "--apply-update",
+                                   checksum, str(os.getpid())], cwd=stage)
+            except OSError:
+                log.exception("Cannot start updater")
+                updates.discard(stage)
+                self.finish_check(token, "install_error")
+                return
+            self.shutdown()
 
         def toggle_topmost(self):
             enabled = bool(self.topmost_value.get())
@@ -816,6 +935,11 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
     restart_requested = False
     try:
         app = App()
+        if updating:
+            try:
+                startup.migrate()
+            except OSError:
+                log.warning("Startup verification deferred after update", exc_info=True)
         if on_ready is not None:
             app.after(1200, lambda: on_ready(app))
         app.mainloop()
@@ -835,7 +959,12 @@ if __name__ == "__main__":
     ensure_standard_streams()
     try:
         configure_logging()
-        run()
+        if (getattr(sys, "frozen", False) and Path(sys.executable).name == "installer.exe"
+                and len(sys.argv) == 4 and sys.argv[1] == "--apply-update"):
+            from updates import install
+            install(APP_DIR, sys.argv[2], int(sys.argv[3]))
+        else:
+            run()
     except Exception as error:
         log.exception("S0AC could not start")
         try:

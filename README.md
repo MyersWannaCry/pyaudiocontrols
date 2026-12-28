@@ -2,6 +2,10 @@
 
 S0AC is a tool to make a simple QOL change on your computer: mute your focused app or temporarily decrease its volume, creating an "ear plug effect". Version 1.4.3 adds Gaming mode so you can use a hotkey while holding movement keys.
 
+## Updates (1.4.5)
+
+Use **Check now** in Settings to check the latest stable GitHub release. **Auto-update from GitHub** is off by default. Enabling it checks immediately, at startup and every six hours. If a newer release is available, S0AC verifies the GitHub SHA-256 archive digest, ZIP contents and executable version, saves settings, then restarts automatically. Keep S0AC.exe in a writable folder with its original name. The previous executable is kept beside it as S0AC.previous.bak. Source runs only check versions. Uncheck the option to cancel an outstanding download before installation.
+
 ## Language and Themes
 
 The app supports three languages: English, Russian and Ukrainian. There are 19 themes, including Classic Blue. Theme changes apply immediately while Settings stays open. Audio controls and hotkeys keep running. The theme list opens to the left of its button to prevent accidental selection on a repeated click.
