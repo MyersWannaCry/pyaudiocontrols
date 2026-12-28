@@ -16,6 +16,9 @@ translations = {'Русский': {'intensity': 'Интенсивность пр
              'increase': 'Повысить звук',
              'unbound': 'Не назначено',
              'exit_old': 'Предыдущая версия S0AC всё ещё работает. Выбери «Выход» в её меню в трее и запусти новую версию ещё раз.',
+             'exact': 'Точный',
+             'gaming': 'Игровой',
+             'mode_hint': 'Точный режим требует только назначенные клавиши. В игровом режиме можно удерживать другие клавиши. Например, зажми Shift + W и нажми F11.',
              'theme_error': 'Не удалось применить тему.',
              'save_error': 'Не удалось сохранить настройки. Изменения будут '
                            'потеряны после выхода.',
@@ -39,6 +42,9 @@ translations = {'Русский': {'intensity': 'Интенсивность пр
              'increase': 'Raise volume',
              'unbound': 'Unassigned',
              'exit_old': 'An older S0AC is still running. Choose Exit in its tray menu, then launch this version again.',
+             'exact': 'Exact',
+             'gaming': 'Gaming',
+             'mode_hint': 'Exact mode requires only the assigned keys. Gaming mode lets you use hotkeys while holding other keys. Try holding Shift + W and pressing F11.',
              'theme_error': 'Could not apply the theme.',
              'save_error': 'Could not save settings. Your changes will be lost '
                            'after exit.',
@@ -62,6 +68,9 @@ translations = {'Русский': {'intensity': 'Интенсивность пр
                 'increase': 'Підвищити звук',
                 'unbound': 'Не призначено',
                 'exit_old': 'Попередня версія S0AC ще працює. Вибери «Вихід» у її меню в треї та запусти нову версію ще раз.',
+                'exact': 'Точний',
+                'gaming': 'Ігровий',
+                'mode_hint': 'У точному режимі натискай лише призначені клавіші. В ігровому можна утримувати й інші клавіші. Наприклад, затисни Shift + W і натисни F11.',
                 'theme_error': 'Не вдалося застосувати тему.',
                 'save_error': 'Не вдалося зберегти налаштування. Зміни буде '
                               'втрачено після виходу.',

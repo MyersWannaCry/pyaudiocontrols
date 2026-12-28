@@ -16,11 +16,16 @@ APP_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else RESO
 log = logging.getLogger("S0AC")
 
 
+WIDGET_WIDTH = 320
+MAIN_HEIGHT = 208
+SETTINGS_HEIGHT = 362
+EDGE_GAP = 12
+
+
 def layout_scale(width, height, dpi):
-    """Fit 18.75% of work width and 33% of height, respecting Windows text scaling."""
-    available = min(width / 360, height / 344) / dpi
-    target = min(width * .1875 / 360, height * .33 / 344) / dpi
-    return round(min(1.25, max(.9, target), available * .85), 3)
+    """Keep the footprint stable in logical pixels, shrinking for small work areas."""
+    return min(1.0, width / (WIDGET_WIDTH + 2 * EDGE_GAP) / dpi,
+               height / (SETTINGS_HEIGHT + 2 * EDGE_GAP) / dpi)
 
 
 def ensure_standard_streams():
@@ -131,7 +136,16 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
         log.exception("Custom theme unavailable; using built-in theme")
         ctk.set_default_color_theme("blue")
 
-    class LeftOpeningOptionMenu(ctk.CTkOptionMenu):
+    class WidgetOptionMenu(ctk.CTkOptionMenu):
+        def _update_dimensions_event(self, event):
+            previous_height = self._current_height
+            super()._update_dimensions_event(event)
+            # CTk 6.0 redraws the square arrow after place() resizes the
+            # control, but keeps the label padding from the original height.
+            if self._current_height != previous_height:
+                self._create_grid()
+
+    class LeftOpeningOptionMenu(WidgetOptionMenu):
         """Keep the native theme menu entirely left of its trigger button."""
 
         def _open_dropdown_menu(self):
@@ -166,14 +180,13 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                 "keybind_decrease": lambda: self.audio_action("decrease"),
                 "keybind_restart": lambda: self.post(self.restart),
             })
+            self.hotkeys.set_game_mode(preferences.game_mode)
             self.title(f"S0 Audio Controls {VERSION_TEXT}")
-            self.resizable(False, False)
+            self.overrideredirect(True)
             self.layout_job = None
+            self.widget_shape = None
             self.layout_scale = 1.0
-            self.minsize(360, 344)
-            self.maxsize(360, 344)
-            self.geometry("360x344")
-            self.fit_monitor(initial=True)
+            self.settings_visible = False
             self.bind("<Configure>", self.schedule_layout, add="+")
             try:
                 self.iconbitmap(str(RESOURCE_DIR / "images" / "icon.ico"))
@@ -185,13 +198,14 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                 except Exception:
                     log.warning("Custom font unavailable; using system fallback")
             self.protocol("WM_DELETE_WINDOW", self.hide_window)
-            self.bind("<Unmap>", self.on_unmap)
+            self.bind("<Escape>", self.escape_widget)
             self.main_frame = ctk.CTkFrame(self, fg_color="transparent")
             self.settings_frame = ctk.CTkFrame(self, fg_color="transparent")
             self.build_main()
             self.build_settings()
             self.show_settings(False)
             self.update_language(preferences.language, persist=False)
+            self.apply_palette(ctk.ThemeManager.theme, ctk.get_appearance_mode())
             if enable_hotkeys:
                 self.bind_initial_hotkeys()
             self.worker.start()
@@ -201,7 +215,9 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                 wc.hInstance = win32api.GetModuleHandle(None)
                 wc.lpszClassName = f"S0ACShutdown{id(self)}"
                 wc.lpfnWndProc = {win32con.WM_QUERYENDSESSION: lambda *args: 1,
-                                  win32con.WM_ENDSESSION: self.end_session}
+                                  win32con.WM_ENDSESSION: self.end_session,
+                                  win32con.WM_DISPLAYCHANGE: self.display_changed,
+                                  win32con.WM_SETTINGCHANGE: self.display_changed}
                 atom = win32gui.RegisterClass(wc)
                 self.shutdown_window = win32gui.CreateWindow(
                     atom, "", 0, 0, 0, 0, 0, 0, 0, wc.hInstance, None)
@@ -213,18 +229,22 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             else:
                 self.show_window()
 
-        def schedule_layout(self, event):
-            if event.widget is self and not self.closing:
-                if self.layout_job is not None:
-                    self.after_cancel(self.layout_job)
-                self.layout_job = self.after(180, self.fit_monitor)
+        def display_changed(self, *args):
+            self.post(self.fit_monitor)
+            return 0
 
-        def fit_monitor(self, initial=False):
-            self.layout_job = None
+        def schedule_layout(self, event):
+            if event.widget is self and not self.closing and self.layout_job is None:
+                self.layout_job = self.after(120, self.fit_monitor)
+
+        def fit_monitor(self, opening=False):
+            if self.layout_job is not None:
+                self.after_cancel(self.layout_job)
+                self.layout_job = None
             if self.closing:
                 return
             try:
-                monitor = (win32api.MonitorFromPoint((0, 0)) if initial else
+                monitor = (win32api.MonitorFromPoint(win32api.GetCursorPos()) if opening else
                            win32api.MonitorFromWindow(self.winfo_id(), win32con.MONITOR_DEFAULTTONEAREST))
                 left, top, right, bottom = win32api.GetMonitorInfo(monitor)["Work"]
             except (OSError, pywintypes.error):
@@ -232,18 +252,43 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             dpi = self._get_window_scaling() / self.layout_scale
             scale = layout_scale(right - left, bottom - top, dpi)
             if scale != self.layout_scale:
-                self.geometry("360x344")
                 self.layout_scale = scale
                 ctk.set_window_scaling(scale)
                 ctk.set_widget_scaling(scale)
-                self.minsize(360, 344)
-                self.maxsize(360, 344)
-                self.geometry("360x344")
-            if initial:
-                margin = round(18 * dpi * scale)
-                x = max(left, right - round(360 * dpi * scale) - margin)
-                y = max(top, bottom - round(344 * dpi * scale) - margin - round(34 * dpi))
-                self.geometry(f"360x344+{x}+{y}")
+            height = SETTINGS_HEIGHT if self.settings_visible else MAIN_HEIGHT
+            pixels = dpi * scale
+            margin = round(EDGE_GAP * pixels)
+            width_px, height_px = round(WIDGET_WIDTH * pixels), round(height * pixels)
+            x = max(left, right - width_px - margin)
+            y = max(top, bottom - height_px - margin)
+            # Tk accepts +-N for monitors to the left or above the primary screen.
+            # CustomTkinter's geometry parser does not handle these coordinates.
+            if (self.winfo_width(), self.winfo_height(), self.winfo_rootx(), self.winfo_rooty()) == (
+                    width_px, height_px, x, y) and self.widget_shape == (width_px, height_px):
+                return
+            self.minsize(WIDGET_WIDTH, height)
+            self.maxsize(WIDGET_WIDTH, height)
+            self.tk.call("wm", "geometry", self._w, f"{width_px}x{height_px}+{x}+{y}")
+
+            if self.widget_shape != (width_px, height_px):
+                self.widget_shape = (width_px, height_px)
+                self.after_idle(self.round_corners, width_px, height_px, round(24 * pixels))
+
+        def round_corners(self, width, height, diameter):
+            import ctypes
+            from ctypes import wintypes
+            try:
+                hwnd = wintypes.HWND(win32gui.GetParent(self.winfo_id()))
+                create = ctypes.windll.gdi32.CreateRoundRectRgn
+                create.restype = wintypes.HANDLE
+                region = create(0, 0, width + 1, height + 1, diameter, diameter)
+                if region:
+                    # Windows takes ownership only on success.
+                    handle = wintypes.HANDLE(region)
+                    if not ctypes.windll.user32.SetWindowRgn(hwnd, handle, True):
+                        ctypes.windll.gdi32.DeleteObject(handle)
+            except (OSError, pywintypes.error, AttributeError):
+                log.warning("Rounded corners unavailable", exc_info=True)
 
         def text(self, name):
             return translations[preferences.language][name]
@@ -254,58 +299,70 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                     light_image = source.copy()
                 with Image.open(RESOURCE_DIR / "images" / dark) as source:
                     dark_image = source.copy()
-                image = ctk.CTkImage(light_image=light_image, dark_image=dark_image, size=(38, 38))
+                image = ctk.CTkImage(light_image=light_image, dark_image=dark_image, size=(18, 18))
                 self.images.append(image)
                 return image
             except (OSError, ValueError):
                 log.warning("Optional image missing: %s", light)
                 return None
 
+        def header(self, frame, settings=False):
+            y = 24 / (SETTINGS_HEIGHT if settings else MAIN_HEIGHT)
+            title = ctk.CTkLabel(frame, text="" if settings else "S0AC",
+                                 font=("Moderustic Bold", 16), height=24)
+            title.place(relx=.06, rely=y, anchor="w")
+            if not settings:
+                ctk.CTkLabel(frame, text=VERSION_TEXT, font=("Segoe UI", 11),
+                             height=20).place(relx=.225, rely=y, anchor="w")
+            for x, symbol, action in ((.80, "\u2190" if settings else "\u2699",
+                                       lambda: self.show_settings(not settings)),
+                                      (.91, "\u00d7", self.hide_window)):
+                button = ctk.CTkButton(frame, text=symbol, width=28, height=26,
+                                       font=("Segoe UI Symbol", 17), command=action)
+                button.place(relx=x, rely=y, anchor="center")
+                self.header_buttons.add(button)
+            return title
+
         def build_main(self):
             frame = self.main_frame
-            title = ctk.CTkLabel(frame, text="S0 AudioControls", font=("Moderustic Bold", 18))
-            title.place(relx=.5, rely=.09, anchor="center")
-            settings = ctk.CTkButton(frame, text="\u2699", width=32, command=lambda: self.show_settings(True))
-            settings.place(relx=.94, rely=.09, anchor="e")
-            self.intensity = ctk.CTkLabel(frame, text="", font=("Moderustic Medium", 16))
-            self.intensity.place(relx=.5, rely=.225, anchor="center")
+            self.header_buttons = set()
+            self.header(frame)
+            self.intensity = ctk.CTkLabel(frame, text="", font=("Moderustic Medium", 14), height=22)
+            self.intensity.place(relx=.06, rely=.30, anchor="w")
+            self.value_label = ctk.CTkLabel(frame, text="", font=("Segoe UI", 14, "bold"), height=22)
+            self.value_label.place(relx=.94, rely=.30, anchor="e")
             self.slider = ctk.CTkSlider(frame, from_=1, to=100, number_of_steps=99, command=self.slider_event)
             self.slider.set(preferences.decrease_percentage)
-            self.slider.place(relx=.5, rely=.325, relwidth=.88, anchor="center")
-            self.value_label = ctk.CTkLabel(frame, text="")
-            self.value_label.place(relx=.5, rely=.41, anchor="center")
+            self.slider.place(relx=.5, rely=.44, relwidth=.90, anchor="center")
             self.relative = ctk.BooleanVar(value=preferences.checkbox_state)
             self.relative_switch = ctk.CTkSwitch(frame, text="", variable=self.relative, command=self.switch_event)
-            self.relative_switch.place(relx=.5, rely=.515, anchor="center")
+            self.relative_switch.place(relx=.06, rely=.59, anchor="w")
             self.hotkey_buttons = {}
-            for y, action, light, dark, fallback in (
-                (.695, "keybind_decrease", "volume-down.png", "volume-down-dark.png", "−"),
-                (.865, "keybind_mute", "volume-mute.png", "volume-mute-dark.png", "Mute"),
+            self.button_images = {}
+            for x, action, light, dark in (
+                (.272, "keybind_decrease", "volume-down.png", "volume-down-dark.png"),
+                (.728, "keybind_mute", "volume-mute.png", "volume-mute-dark.png"),
             ):
-                image = self.image(light, dark)
-                ctk.CTkLabel(frame, text="" if image else fallback, image=image).place(
-                    relx=.215, rely=y, anchor="center")
-                button = ctk.CTkButton(frame, text="", height=45, width=170, command=lambda name=action: self.capture(name))
-                button.place(relx=.62, rely=y, relwidth=.56, relheight=.13, anchor="center")
+                self.button_images[action] = self.image(light, dark)
+                button = ctk.CTkButton(frame, text="", image=self.button_images[action],
+                                       font=("Segoe UI", 12), command=lambda name=action: self.capture(name))
+                button.place(relx=x, rely=.815, relwidth=.424, relheight=.20, anchor="center")
                 self.hotkey_buttons[action] = button
 
         def build_settings(self):
             frame = self.settings_frame
-            self.settings_title = ctk.CTkLabel(frame, text="", font=("Moderustic Bold", 18))
-            self.settings_title.place(relx=.5, rely=.09, anchor="center")
-            back = ctk.CTkButton(frame, text="\u2190", width=32, command=lambda: self.show_settings(False))
-            back.place(relx=.94, rely=.09, anchor="e")
+            self.settings_title = self.header(frame, settings=True)
             self.theme_label = ctk.CTkLabel(frame, text="")
             self.theme_menu = LeftOpeningOptionMenu(frame, values=list(themes), command=self.set_theme)
             self.theme_menu.set(preferences.theme)
             self.language_label = ctk.CTkLabel(frame, text="")
-            self.language_menu = ctk.CTkOptionMenu(frame, values=list(translations), command=self.update_language)
+            self.language_menu = WidgetOptionMenu(frame, values=list(translations), command=self.update_language)
             self.language_menu.set(preferences.language)
             self.restart_label = ctk.CTkLabel(frame, text="")
             self.increase_label = ctk.CTkLabel(frame, text="")
             for action in ("keybind_restart", "keybind_increase"):
                 self.hotkey_buttons[action] = ctk.CTkButton(
-                    frame, text="", command=lambda name=action: self.capture(name))
+                    frame, text="", font=("Segoe UI", 12), command=lambda name=action: self.capture(name))
             self.increase_value = ctk.CTkLabel(frame, text="")
             self.increase_slider = ctk.CTkSlider(frame, from_=1, to=100, number_of_steps=99,
                                                 command=self.increase_event)
@@ -317,9 +374,23 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                 (.64, self.increase_label, self.hotkey_buttons["keybind_increase"]),
                 (.765, self.increase_value, self.increase_slider),
             ):
+                y *= 318 / SETTINGS_HEIGHT
                 label.place(relx=.225, rely=y, anchor="center")
-                height = .055 if control is self.increase_slider else .105
-                control.place(relx=.685, rely=y, relwidth=.51, relheight=height, anchor="center")
+                height = .055 if control is self.increase_slider else .12
+                control.place(relx=.685, rely=y, relwidth=.51, relheight=height * 318 / SETTINGS_HEIGHT, anchor="center")
+            self.mode_buttons = []
+            for gaming, x in ((False, .06), (True, .46)):
+                button = ctk.CTkButton(frame, text="", height=32,
+                                       command=lambda enabled=gaming: self.select_mode(enabled))
+                button.place(relx=x, rely=.79, relwidth=.382, anchor="w")
+                self.mode_buttons.append(button)
+            self.mode_help = ctk.CTkButton(frame, text="?", width=26, height=26, corner_radius=13)
+            self.mode_help.place(relx=.9, rely=.79, anchor="center")
+            self.header_buttons.add(self.mode_help)
+            self.mode_hint = ctk.CTkLabel(frame, text="", wraplength=254, justify="left",
+                                          corner_radius=8, font=("Segoe UI", 13))
+            self.mode_help.bind("<Enter>", self.show_mode_hint)
+            self.mode_help.bind("<Leave>", self.hide_mode_hint)
             self.startup_value = ctk.BooleanVar(value=False)
             self.startup_checkbox = ctk.CTkCheckBox(frame, text="", variable=self.startup_value, command=self.toggle_startup)
             self.startup_checkbox.place(relx=.5, rely=.9, anchor="center")
@@ -331,15 +402,44 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                 log.exception("Startup status unavailable")
                 self.startup_checkbox.configure(state="disabled")
 
+        def show_mode_hint(self, event):
+            self.mode_hint.place(relx=.5, rely=.73, relwidth=.90, relheight=.35, anchor="s")
+            self.mode_hint.lift()
+
+        def hide_mode_hint(self, event=None):
+            self.mode_hint.place_forget()
+
+        def select_mode(self, gaming):
+            preferences.game_mode = gaming
+            self.hotkeys.set_game_mode(gaming)
+            self.style_modes(ctk.ThemeManager.theme)
+            self.schedule_save()
+
+        def style_modes(self, palette):
+            for index, button in enumerate(self.mode_buttons):
+                if index == preferences.game_mode:
+                    button.configure(fg_color=palette["CTkButton"]["fg_color"],
+                                     hover_color=palette["CTkButton"]["hover_color"],
+                                     text_color=palette["CTkButton"]["text_color"])
+                else:
+                    button.configure(fg_color=palette["CTkFrame"]["fg_color"],
+                                     hover_color=palette["CTkFrame"]["top_fg_color"],
+                                     text_color=palette["CTkLabel"]["text_color"])
+            self.mode_hint.configure(fg_color=palette["CTkFrame"]["fg_color"])
+
         def show_settings(self, show):
+            self.hide_mode_hint()
             self.cancel_capture()
+            self.settings_visible = show
+            self.fit_monitor()
             self.main_frame.pack_forget()
             self.settings_frame.pack_forget()
             (self.settings_frame if show else self.main_frame).pack(fill="both", expand=True)
 
         def update_language(self, choice, persist=True):
             preferences.language = choice
-            for widget, name in ((self.intensity, "intensity"), (self.relative_switch, "percentage"),
+            for widget, name in ((self.mode_buttons[0], "exact"), (self.mode_buttons[1], "gaming"),
+                                 (self.mode_hint, "mode_hint"), (self.intensity, "intensity"), (self.relative_switch, "percentage"),
                                  (self.settings_title, "settings"), (self.theme_label, "theme"),
                                  (self.language_label, "language"), (self.restart_label, "restart"),
                                  (self.increase_label, "increase"), (self.startup_checkbox, "startup")):
@@ -355,7 +455,8 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             self.value_label.configure(text=f"{value}%" if preferences.checkbox_state else str(value))
             self.increase_value.configure(text=f"+{preferences.increase_percentage}%")
             for action, button in self.hotkey_buttons.items():
-                button.configure(text=getattr(preferences, action).upper() or self.text("unbound"))
+                caption = getattr(preferences, action).upper() or self.text("unbound")
+                button.configure(text=caption, image=self.button_images.get(action) if len(caption) <= 14 else None)
 
         def increase_event(self, value):
             preferences.increase_percentage = round(value)
@@ -408,19 +509,8 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                     self.startup_checkbox.configure(state="disabled")
 
         def _windows_set_titlebar_color(self, color_mode):
-            # CustomTkinter normally withdraws the window to repaint its title bar.
-            if not self._window_exists:
-                return super()._windows_set_titlebar_color(color_mode)
-            import ctypes
-            try:
-                hwnd = ctypes.c_void_p(win32gui.GetParent(self.winfo_id()))
-                dark = ctypes.c_int(color_mode.lower() == "dark")
-                for attribute in (20, 19):  # Immersive dark mode, including older Windows 10
-                    if not ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                            hwnd, attribute, ctypes.byref(dark), ctypes.sizeof(dark)):
-                        break
-            except (OSError, pywintypes.error, AttributeError):
-                log.warning("Cannot update native title bar", exc_info=True)
+            # A borderless widget has no native title bar to repaint.
+            pass
 
         def apply_palette(self, palette, mode):
             # ThemeManager only supplies defaults to newly constructed widgets.
@@ -435,7 +525,12 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                     if menu:
                         colors.update({"dropdown_" + key: value for key, value in
                                        palette["DropdownMenu"].items() if "color" in key})
+                    if widget in self.header_buttons or widget in self.hotkey_buttons.values():
+                        colors.update(fg_color=palette["CTkFrame"]["fg_color"],
+                                      hover_color=palette["CTkFrame"]["top_fg_color"],
+                                      text_color=palette["CTkLabel"]["text_color"])
                     widget.configure(**colors)
+            self.style_modes(palette)
             ctk.set_appearance_mode(mode)
 
         def set_theme(self, choice):
@@ -478,7 +573,7 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
         def capture(self, action):
             self.cancel_capture()
             serial = self.capture_serial
-            self.hotkey_buttons[action].configure(text=self.text("capture"))
+            self.hotkey_buttons[action].configure(text=self.text("capture"), image=None)
             try:
                 self.hotkeys.capture(lambda key: self.post(lambda: self.finish_capture(action, key, serial)))
                 self.capture_job = self.after(15000, self.cancel_capture)
@@ -605,20 +700,20 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                 log.info("Tray notifications unavailable", exc_info=True)
 
         def hide_window(self):
+            self.hide_mode_hint()
             self.cancel_capture()
             if self.create_tray():
                 self.withdraw()
-                self.notify_hidden()
             else:
-                self.show_window()
+                self.shutdown()
 
-        def on_unmap(self, event):
-            if event.widget is self and not self.closing and self.state() == "iconic":
-                self.after_idle(self.hide_window)
+        def escape_widget(self, event):
+            if self.capture_job is None and not self.tray_failed.is_set():
+                self.hide_window()
 
         def show_window(self):
+            self.fit_monitor(opening=True)
             self.deiconify()
-            self.state("normal")
             self.lift()
             self.focus_force()
 

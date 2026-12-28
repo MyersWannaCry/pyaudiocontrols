@@ -21,6 +21,7 @@ class Settings:
     keybind_restart: str = "f12"
     keybind_increase: str = ""
     increase_percentage: int = 10
+    game_mode: bool = False
 
 
 def data_directory():
@@ -51,6 +52,8 @@ class SettingsStore:
         step = raw.get("increase_percentage")
         if type(step) is int and 1 <= step <= 100:
             result.increase_percentage = step
+        if type(raw.get("game_mode")) is bool:
+            result.game_mode = raw["game_mode"]
         if type(raw.get("checkbox_state")) is bool:
             result.checkbox_state = raw["checkbox_state"]
         if isinstance(raw.get("language"), str) and raw["language"] in self.languages:

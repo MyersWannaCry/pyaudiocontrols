@@ -14,6 +14,8 @@ class HotkeyManager:
         self.event_hook = None
         self.pressed = set()
         self.active = set()
+        self.game_mode = False
+        self.triggers = {}
         self.capture_handle = None
         self.capturing = False
         self.suspended_until = 0
@@ -29,6 +31,7 @@ class HotkeyManager:
             with self.lock:
                 self.bindings.pop(action, None)
                 self.key_groups.pop(action, None)
+                self.triggers.pop(action, None)
                 self.active.discard(action)
             return
         normalized = self.canonical(key)
@@ -46,16 +49,21 @@ class HotkeyManager:
                 # key. Use its public raw-event hook and track the event stream
                 # ourselves; fast queued down/up events remain distinguishable.
                 self.event_hook = self.keyboard.hook(self.process_event)
+            self.triggers[action] = self.keyboard.parse_hotkey(key)[0][-1]
             self.bindings[action] = key
             self.key_groups[action] = normalized[0]
             self.active.discard(action)
         log.info("Hotkey assigned: %s = %s", action, key)
 
+    def set_game_mode(self, enabled):
+        with self.lock:
+            self.game_mode = enabled
+
     def process_event(self, event):
         code = getattr(event, 'scan_code', None)
         if code is None or event.event_type not in ('down', 'up'):
             return
-        fired = []
+        candidates = []
         with self.lock:
             fresh_press = event.event_type == 'down' and code not in self.pressed
             if event.event_type == 'down':
@@ -63,16 +71,24 @@ class HotkeyManager:
             else:
                 self.pressed.discard(code)
             for action, groups in self.key_groups.items():
-                matches = len(self.pressed) == len(groups) and all(
+                matches = (self.game_mode or len(self.pressed) == len(groups)) and all(
                     any(option in self.pressed for option in alternatives) for alternatives in groups)
                 if matches:
                     if action not in self.active and fresh_press:
-                        fired.append(action)
+                        # In games a modifier pressed after a held key must not
+                        # fire a second action. Capture stores the trigger last.
+                        if not self.game_mode or code in self.triggers[action]:
+                            candidates.append((len(groups), action))
                     self.active.add(action)
                 else:
                     self.active.discard(action)
-        for action in fired:
-            self.invoke(action)
+        if candidates:
+            longest = max(size for size, _ in candidates)
+            best = [name for size, name in candidates if size == longest]
+            if len(best) == 1:
+                self.invoke(best[0])
+            else:
+                log.info("Skipping ambiguous simultaneous bindings: %s", best)
 
     def invoke(self, action):
         if not self.capturing and time.monotonic() >= self.suspended_until:
@@ -148,5 +164,6 @@ class HotkeyManager:
         with self.lock:
             self.bindings.clear()
             self.key_groups.clear()
+            self.triggers.clear()
             self.pressed.clear()
             self.active.clear()

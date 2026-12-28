@@ -118,3 +118,51 @@ class ControlsTest(unittest.TestCase):
         store.save(Settings(keybind_restart="", increase_percentage=37))
         prefs = store.load()
         self.assertEqual((prefs.keybind_restart, prefs.increase_percentage), ("", 37))
+
+
+class HotkeyModeTest(unittest.TestCase):
+    def setUp(self):
+        import keyboard
+        self.actions = []
+        self.manager = HotkeyManager(keyboard, {
+            name: lambda n=name: self.actions.append(n) for name in ("mute", "raise", "lower")
+        })
+        # Exercise the production keyboard parser without installing a global hook.
+        self.manager.event_hook = object()
+        self.manager.bind("mute", "f11")
+
+    def press(self, *codes):
+        for code in codes:
+            self.manager.process_event(SimpleNamespace(
+                scan_code=abs(code), event_type="down" if code > 0 else "up"))
+
+    def test_sprint_and_mute(self):
+        self.press(42, 17, 87, -87)  # Shift, W, F11
+        self.assertEqual(self.actions, [])
+        self.manager.set_game_mode(True)
+        self.press(87, 87, 87, -17, 17, -87, 87)
+        self.assertEqual(self.actions, ["mute", "mute"])
+        self.manager.set_game_mode(False)
+        self.press(-17, -42, -87, 87)
+        self.assertEqual(self.actions, ["mute", "mute", "mute"])
+
+    def test_specific_chord_and_late_modifier(self):
+        self.manager.set_game_mode(True)
+        self.manager.bind("raise", "shift+f11")
+        self.press(17, 54, 87, -54, -87, 87, 42)
+        self.assertEqual(self.actions, ["raise", "mute"])
+
+    def test_ambiguous_chords(self):
+        self.manager.set_game_mode(True)
+        self.manager.bind("raise", "shift+f11")
+        self.manager.bind("lower", "ctrl+f11")
+        self.press(42, 29, 17, 87)
+        self.assertEqual(self.actions, [])
+
+    def test_persist_mode(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+            store = SettingsStore(Path(folder) / "settings.json", Path(folder) / "legacy", [], [])
+            self.assertFalse(store.load().game_mode)
+            self.assertFalse(store.validate({"game_mode": "false"}).game_mode)
+            store.save(Settings(game_mode=True))
+            self.assertTrue(store.load().game_mode)
