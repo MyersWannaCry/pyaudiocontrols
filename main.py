@@ -16,6 +16,13 @@ APP_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else RESO
 log = logging.getLogger("S0AC")
 
 
+def layout_scale(width, height, dpi):
+    """Fit 18.75% of work width and 33% of height, respecting Windows text scaling."""
+    available = min(width / 360, height / 344) / dpi
+    target = min(width * .1875 / 360, height * .33 / 344) / dpi
+    return round(min(1.25, max(.9, target), available * .85), 3)
+
+
 def ensure_standard_streams():
     """pythonw/PyInstaller --windowed set streams to None; some libraries write to them."""
     opened = []
@@ -53,20 +60,61 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
     # Load the pywin32 support DLL before extensions that depend on it.
     # This also enables PyInstaller's pywintypes runtime hook in frozen builds.
     import pywintypes
+    import win32con
+    import win32api
     import win32gui
     import win32process
     from appearance import themes, translations, white_themes
     from audio import AudioEngine, AudioWorker
     from hotkeys import HotkeyManager
-    from instance import SingleInstance
+    from instance import SingleInstance, VERSION, VERSION_TEXT
     from startup import StartupManager, launch_arguments, spawn_independent
 
-    instance = SingleInstance(data_dir)
+    automatic = "--startup" in sys.argv
+    packaged = getattr(sys, "frozen", False)
+    startup = StartupManager(launch_arguments(startup=True), history=data_dir / "startup.json")
+    if automatic:
+        try:
+            if not startup.is_enabled() or startup.version < startup.latest()[0]:
+                log.info("Ignoring superseded startup command")
+                return
+        except OSError:
+            log.warning("Cannot verify startup registration", exc_info=True)
+    instance = SingleInstance.acquire(data_dir)
     if instance.already_running:
-        if "--startup" not in sys.argv:
-            instance.request_show()
-        instance.close()
+        try:
+            if not automatic:
+                if packaged and instance.running_version < VERSION:
+                    try:
+                        startup.migrate()
+                    except OSError:
+                        log.warning("Startup migration deferred", exc_info=True)
+                    instance.close()
+                    language = "English"
+                    try:
+                        import json
+                        saved = json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
+                        if isinstance(saved, dict) and saved.get("language") in translations:
+                            language = saved["language"]
+                    except (OSError, ValueError, TypeError):
+                        log.warning("Cannot read previous language", exc_info=True)
+                    import ctypes
+                    ctypes.windll.user32.MessageBoxW(None, translations[language]["exit_old"],
+                                                     f"S0AC {VERSION_TEXT}", 64)
+                else:
+                    instance.request_show()
+        finally:
+            instance.close()
         return
+    startup_editable = True
+    try:
+        if packaged and (not automatic or startup.is_enabled()):
+            startup_editable = startup.migrate()
+        else:
+            startup_editable = startup.version >= startup.latest()[0]
+    except OSError:
+        startup_editable = False
+        log.warning("Cannot verify startup ownership", exc_info=True)
     legacy_path = APP_DIR / "config.txt"
     if not legacy_path.exists():
         legacy_path = RESOURCE_DIR / "config.txt"
@@ -107,18 +155,26 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             self.capture_serial = 0
             self.images = []
             self.tray_failed = threading.Event()
-            self.startup = StartupManager(launch_arguments(startup=True))
-            self.worker = AudioWorker(AudioEngine(AudioUtilities.GetAllSessions), comtypes.CoInitialize, comtypes.CoUninitialize)
+            self.startup = startup
+            engine = AudioEngine(AudioUtilities.GetAllSessions, data_dir / "recovery.json",
+                                 lambda: AudioUtilities.GetSpeakers().id)
+            self.worker = AudioWorker(engine, comtypes.CoInitialize, comtypes.CoUninitialize)
+            self.shutdown_window = None
             self.hotkeys = HotkeyManager(keyboard, {
+                "keybind_increase": lambda: self.audio_action("increase"),
                 "keybind_mute": lambda: self.audio_action("mute"),
                 "keybind_decrease": lambda: self.audio_action("decrease"),
                 "keybind_restart": lambda: self.post(self.restart),
             })
-            self.title("S0 Audio Controls")
+            self.title(f"S0 Audio Controls {VERSION_TEXT}")
             self.resizable(False, False)
-            width, height = 340, 370
-            x, y = max(0, self.winfo_screenwidth() - width - 20), max(0, self.winfo_screenheight() - height - 80)
-            self.geometry(f"{width}x{height}+{x}+{y}")
+            self.layout_job = None
+            self.layout_scale = 1.0
+            self.minsize(360, 344)
+            self.maxsize(360, 344)
+            self.geometry("360x344")
+            self.fit_monitor(initial=True)
+            self.bind("<Configure>", self.schedule_layout, add="+")
             try:
                 self.iconbitmap(str(RESOURCE_DIR / "images" / "icon.ico"))
             except Exception:
@@ -139,11 +195,55 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             if enable_hotkeys:
                 self.bind_initial_hotkeys()
             self.worker.start()
+            try:
+                # A hidden top-level window receives broadcasts even with Tk in the tray.
+                wc = win32gui.WNDCLASS()
+                wc.hInstance = win32api.GetModuleHandle(None)
+                wc.lpszClassName = f"S0ACShutdown{id(self)}"
+                wc.lpfnWndProc = {win32con.WM_QUERYENDSESSION: lambda *args: 1,
+                                  win32con.WM_ENDSESSION: self.end_session}
+                atom = win32gui.RegisterClass(wc)
+                self.shutdown_window = win32gui.CreateWindow(
+                    atom, "", 0, 0, 0, 0, 0, 0, 0, wc.hInstance, None)
+            except Exception:
+                log.exception("Shutdown notifications unavailable")
             self.after(50, self.poll)
             if self.create_tray():
                 self.after(200, self.notify_hidden)
             else:
                 self.show_window()
+
+        def schedule_layout(self, event):
+            if event.widget is self and not self.closing:
+                if self.layout_job is not None:
+                    self.after_cancel(self.layout_job)
+                self.layout_job = self.after(180, self.fit_monitor)
+
+        def fit_monitor(self, initial=False):
+            self.layout_job = None
+            if self.closing:
+                return
+            try:
+                monitor = (win32api.MonitorFromPoint((0, 0)) if initial else
+                           win32api.MonitorFromWindow(self.winfo_id(), win32con.MONITOR_DEFAULTTONEAREST))
+                left, top, right, bottom = win32api.GetMonitorInfo(monitor)["Work"]
+            except (OSError, pywintypes.error):
+                left, top, right, bottom = 0, 0, self.winfo_screenwidth(), self.winfo_screenheight()
+            dpi = self._get_window_scaling() / self.layout_scale
+            scale = layout_scale(right - left, bottom - top, dpi)
+            if scale != self.layout_scale:
+                self.geometry("360x344")
+                self.layout_scale = scale
+                ctk.set_window_scaling(scale)
+                ctk.set_widget_scaling(scale)
+                self.minsize(360, 344)
+                self.maxsize(360, 344)
+                self.geometry("360x344")
+            if initial:
+                margin = round(18 * dpi * scale)
+                x = max(left, right - round(360 * dpi * scale) - margin)
+                y = max(top, bottom - round(344 * dpi * scale) - margin - round(34 * dpi))
+                self.geometry(f"360x344+{x}+{y}")
 
         def text(self, name):
             return translations[preferences.language][name]
@@ -154,7 +254,7 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                     light_image = source.copy()
                 with Image.open(RESOURCE_DIR / "images" / dark) as source:
                     dark_image = source.copy()
-                image = ctk.CTkImage(light_image=light_image, dark_image=dark_image, size=(45, 45))
+                image = ctk.CTkImage(light_image=light_image, dark_image=dark_image, size=(38, 38))
                 self.images.append(image)
                 return image
             except (OSError, ValueError):
@@ -163,56 +263,70 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
 
         def build_main(self):
             frame = self.main_frame
-            frame.grid_columnconfigure((0, 1), weight=1)
-            ctk.CTkLabel(frame, text="S0 AudioControls", font=("Moderustic Bold", 18)).grid(row=0, column=0, columnspan=2, pady=12)
-            ctk.CTkButton(frame, text="⚙", width=32, command=lambda: self.show_settings(True)).grid(row=0, column=1, sticky="e", padx=8)
+            title = ctk.CTkLabel(frame, text="S0 AudioControls", font=("Moderustic Bold", 18))
+            title.place(relx=.5, rely=.09, anchor="center")
+            settings = ctk.CTkButton(frame, text="\u2699", width=32, command=lambda: self.show_settings(True))
+            settings.place(relx=.94, rely=.09, anchor="e")
             self.intensity = ctk.CTkLabel(frame, text="", font=("Moderustic Medium", 16))
-            self.intensity.grid(row=1, column=0, columnspan=2, pady=4)
+            self.intensity.place(relx=.5, rely=.225, anchor="center")
             self.slider = ctk.CTkSlider(frame, from_=1, to=100, number_of_steps=99, command=self.slider_event)
             self.slider.set(preferences.decrease_percentage)
-            self.slider.grid(row=2, column=0, columnspan=2, padx=16, pady=8, sticky="ew")
+            self.slider.place(relx=.5, rely=.325, relwidth=.88, anchor="center")
             self.value_label = ctk.CTkLabel(frame, text="")
-            self.value_label.grid(row=3, column=0, columnspan=2)
+            self.value_label.place(relx=.5, rely=.41, anchor="center")
             self.relative = ctk.BooleanVar(value=preferences.checkbox_state)
             self.relative_switch = ctk.CTkSwitch(frame, text="", variable=self.relative, command=self.switch_event)
-            self.relative_switch.grid(row=4, column=0, columnspan=2, pady=(4, 14))
+            self.relative_switch.place(relx=.5, rely=.515, anchor="center")
             self.hotkey_buttons = {}
-            for row, action, light, dark, fallback in (
-                (5, "keybind_decrease", "volume-down.png", "volume-down-dark.png", "−"),
-                (6, "keybind_mute", "volume-mute.png", "volume-mute-dark.png", "Mute"),
+            for y, action, light, dark, fallback in (
+                (.695, "keybind_decrease", "volume-down.png", "volume-down-dark.png", "−"),
+                (.865, "keybind_mute", "volume-mute.png", "volume-mute-dark.png", "Mute"),
             ):
                 image = self.image(light, dark)
-                ctk.CTkLabel(frame, text="" if image else fallback, image=image).grid(row=row, column=0, padx=12, pady=5)
+                ctk.CTkLabel(frame, text="" if image else fallback, image=image).place(
+                    relx=.215, rely=y, anchor="center")
                 button = ctk.CTkButton(frame, text="", height=45, width=170, command=lambda name=action: self.capture(name))
-                button.grid(row=row, column=1, padx=(0, 16), pady=5)
+                button.place(relx=.62, rely=y, relwidth=.56, relheight=.13, anchor="center")
                 self.hotkey_buttons[action] = button
 
         def build_settings(self):
             frame = self.settings_frame
-            frame.grid_columnconfigure(1, weight=1)
             self.settings_title = ctk.CTkLabel(frame, text="", font=("Moderustic Bold", 18))
-            self.settings_title.grid(row=0, column=0, columnspan=2, pady=12)
-            ctk.CTkButton(frame, text="←", width=32, command=lambda: self.show_settings(False)).grid(row=0, column=1, sticky="e", padx=8)
+            self.settings_title.place(relx=.5, rely=.09, anchor="center")
+            back = ctk.CTkButton(frame, text="\u2190", width=32, command=lambda: self.show_settings(False))
+            back.place(relx=.94, rely=.09, anchor="e")
             self.theme_label = ctk.CTkLabel(frame, text="")
-            self.theme_label.grid(row=1, column=0, padx=10, pady=12)
             self.theme_menu = LeftOpeningOptionMenu(frame, values=list(themes), command=self.set_theme)
             self.theme_menu.set(preferences.theme)
-            self.theme_menu.grid(row=1, column=1, padx=10, pady=12)
             self.language_label = ctk.CTkLabel(frame, text="")
-            self.language_label.grid(row=2, column=0, padx=10, pady=12)
             self.language_menu = ctk.CTkOptionMenu(frame, values=list(translations), command=self.update_language)
             self.language_menu.set(preferences.language)
-            self.language_menu.grid(row=2, column=1, padx=10, pady=12)
             self.restart_label = ctk.CTkLabel(frame, text="")
-            self.restart_label.grid(row=3, column=0, padx=10, pady=12)
-            button = ctk.CTkButton(frame, text="", command=lambda: self.capture("keybind_restart"))
-            button.grid(row=3, column=1, padx=10, pady=12)
-            self.hotkey_buttons["keybind_restart"] = button
+            self.increase_label = ctk.CTkLabel(frame, text="")
+            for action in ("keybind_restart", "keybind_increase"):
+                self.hotkey_buttons[action] = ctk.CTkButton(
+                    frame, text="", command=lambda name=action: self.capture(name))
+            self.increase_value = ctk.CTkLabel(frame, text="")
+            self.increase_slider = ctk.CTkSlider(frame, from_=1, to=100, number_of_steps=99,
+                                                command=self.increase_event)
+            self.increase_slider.set(preferences.increase_percentage)
+            for y, label, control in (
+                (.235, self.theme_label, self.theme_menu),
+                (.37, self.language_label, self.language_menu),
+                (.505, self.restart_label, self.hotkey_buttons["keybind_restart"]),
+                (.64, self.increase_label, self.hotkey_buttons["keybind_increase"]),
+                (.765, self.increase_value, self.increase_slider),
+            ):
+                label.place(relx=.225, rely=y, anchor="center")
+                height = .055 if control is self.increase_slider else .105
+                control.place(relx=.685, rely=y, relwidth=.51, relheight=height, anchor="center")
             self.startup_value = ctk.BooleanVar(value=False)
             self.startup_checkbox = ctk.CTkCheckBox(frame, text="", variable=self.startup_value, command=self.toggle_startup)
-            self.startup_checkbox.grid(row=4, column=0, columnspan=2, padx=14, pady=20, sticky="w")
+            self.startup_checkbox.place(relx=.5, rely=.9, anchor="center")
             try:
                 self.startup_value.set(self.startup.is_enabled())
+                if not startup_editable:
+                    self.startup_checkbox.configure(state="disabled")
             except OSError:
                 log.exception("Startup status unavailable")
                 self.startup_checkbox.configure(state="disabled")
@@ -228,7 +342,7 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             for widget, name in ((self.intensity, "intensity"), (self.relative_switch, "percentage"),
                                  (self.settings_title, "settings"), (self.theme_label, "theme"),
                                  (self.language_label, "language"), (self.restart_label, "restart"),
-                                 (self.startup_checkbox, "startup")):
+                                 (self.increase_label, "increase"), (self.startup_checkbox, "startup")):
                 widget.configure(text=self.text(name))
             self.update_labels()
             if self.tray:
@@ -239,8 +353,14 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
         def update_labels(self):
             value = preferences.decrease_percentage
             self.value_label.configure(text=f"{value}%" if preferences.checkbox_state else str(value))
+            self.increase_value.configure(text=f"+{preferences.increase_percentage}%")
             for action, button in self.hotkey_buttons.items():
-                button.configure(text=getattr(preferences, action).upper())
+                button.configure(text=getattr(preferences, action).upper() or self.text("unbound"))
+
+        def increase_event(self, value):
+            preferences.increase_percentage = round(value)
+            self.increase_value.configure(text=f"+{preferences.increase_percentage}%")
+            self.schedule_save()
 
         def slider_event(self, value):
             preferences.decrease_percentage = round(value)
@@ -287,14 +407,56 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                     self.startup_value.set(False)
                     self.startup_checkbox.configure(state="disabled")
 
+        def _windows_set_titlebar_color(self, color_mode):
+            # CustomTkinter normally withdraws the window to repaint its title bar.
+            if not self._window_exists:
+                return super()._windows_set_titlebar_color(color_mode)
+            import ctypes
+            try:
+                hwnd = ctypes.c_void_p(win32gui.GetParent(self.winfo_id()))
+                dark = ctypes.c_int(color_mode.lower() == "dark")
+                for attribute in (20, 19):  # Immersive dark mode, including older Windows 10
+                    if not ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                            hwnd, attribute, ctypes.byref(dark), ctypes.sizeof(dark)):
+                        break
+            except (OSError, pywintypes.error, AttributeError):
+                log.warning("Cannot update native title bar", exc_info=True)
+
+        def apply_palette(self, palette, mode):
+            # ThemeManager only supplies defaults to newly constructed widgets.
+            background = palette["CTk"]["fg_color"]
+            self.configure(fg_color=background)
+            for frame in (self.main_frame, self.settings_frame):
+                frame.configure(fg_color=background)
+                for widget in frame.winfo_children():
+                    menu = isinstance(widget, ctk.CTkOptionMenu)
+                    section = "CTkOptionMenu" if menu else type(widget).__name__
+                    colors = {key: value for key, value in palette[section].items() if "color" in key}
+                    if menu:
+                        colors.update({"dropdown_" + key: value for key, value in
+                                       palette["DropdownMenu"].items() if "color" in key})
+                    widget.configure(**colors)
+            ctk.set_appearance_mode(mode)
+
         def set_theme(self, choice):
             previous = preferences.theme
-            preferences.theme = choice
-            if self.save_now():
-                self.restart()
-            else:
-                preferences.theme = previous
-                self.theme_menu.set(previous)
+            if choice == previous:
+                return
+            old_palette = ctk.ThemeManager.theme
+            old_mode = ctk.get_appearance_mode()
+            try:
+                ctk.set_default_color_theme(str(RESOURCE_DIR / "themes" / themes[choice]))
+                self.apply_palette(ctk.ThemeManager.theme, "light" if choice in white_themes else "dark")
+                preferences.theme = choice
+                if self.save_now():
+                    return
+            except Exception:
+                log.exception("Cannot apply theme %s", choice)
+                self.error(self.text("theme_error"))
+            preferences.theme = previous
+            ctk.ThemeManager.theme = old_palette
+            self.apply_palette(old_palette, old_mode)
+            self.theme_menu.set(previous)
 
         def bind_initial_hotkeys(self):
             failures = []
@@ -310,7 +472,7 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                     self.hotkeys.bind(action, fallback)
                     setattr(preferences, action, fallback)
                 except Exception:
-                    setattr(preferences, action, "UNMAPPED")
+                    setattr(preferences, action, "")
             self.update_labels()
 
         def capture(self, action):
@@ -329,11 +491,11 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             if serial != self.capture_serial:
                 return
             self.cancel_capture()
-            if key:
+            if key is not None:
                 try:
                     self.hotkeys.bind(action, key)
                     setattr(preferences, action, key)
-                    self.schedule_save()
+                    self.save_now()
                 except Exception:
                     log.exception("Hotkey edit rejected")
                     self.error(self.text("hotkey_error"))
@@ -356,8 +518,11 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                 _, pid = win32process.GetWindowThreadProcessId(window)
                 name = psutil.Process(pid).name()
                 log.info("Audio request: action=%s pid=%s process=%s", action, pid, name)
-                self.worker.submit(action, name, preferences.decrease_percentage, preferences.checkbox_state)
-            except (psutil.Error, OSError):
+                if action == "increase":
+                    self.worker.submit(action, name, preferences.increase_percentage)
+                else:
+                    self.worker.submit(action, name, preferences.decrease_percentage, preferences.checkbox_state)
+            except (psutil.Error, OSError, pywintypes.error):
                 log.warning("Focused process disappeared/inaccessible", exc_info=True)
 
         def post(self, callback):
@@ -366,6 +531,9 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
 
         def poll(self):
             if self.closing:
+                return
+            if instance.upgrade_requested():
+                self.shutdown()
                 return
             if instance.show_requested():
                 self.show_window()
@@ -475,8 +643,18 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             self.save_now()
             self.quit()
 
+        def end_session(self, hwnd, message, ending, flags):
+            if ending:
+                self.worker.close()
+            return 0
+
         def cleanup(self):
             self.closing = True
+            if self.shutdown_window:
+                try:
+                    win32gui.DestroyWindow(self.shutdown_window)
+                except Exception:
+                    log.warning("Could not destroy shutdown window", exc_info=True)
             for operation in (self.hotkeys.close, self.worker.close,
                               self.tray.stop if self.tray else lambda: None, self.destroy):
                 try:

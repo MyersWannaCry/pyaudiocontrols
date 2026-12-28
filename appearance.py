@@ -12,7 +12,11 @@ translations = {'Русский': {'intensity': 'Интенсивность пр
              'startup_blocked': 'Windows отключила S0AC в автозагрузке. '
                                 'Включите его в диспетчере задач.',
              'error': 'Ошибка',
-             'capture': 'Нажмите клавишу… (Esc — отмена)',
+             'capture': 'Нажмите клавиши\nEsc 1 с • снять',
+             'increase': 'Повысить звук',
+             'unbound': 'Не назначено',
+             'exit_old': 'Предыдущая версия S0AC всё ещё работает. Выбери «Выход» в её меню в трее и запусти новую версию ещё раз.',
+             'theme_error': 'Не удалось применить тему.',
              'save_error': 'Не удалось сохранить настройки. Изменения будут '
                            'потеряны после выхода.',
              'hotkey_error': 'Не удалось назначить сочетание. Прежняя привязка '
@@ -31,7 +35,11 @@ translations = {'Русский': {'intensity': 'Интенсивность пр
              'startup_blocked': 'Windows has disabled S0AC in Startup apps. '
                                 'Enable it in Task Manager.',
              'error': 'Error',
-             'capture': 'Press a key… (Esc cancels)',
+             'capture': 'Press keys\nHold Esc 1s to clear',
+             'increase': 'Raise volume',
+             'unbound': 'Unassigned',
+             'exit_old': 'An older S0AC is still running. Choose Exit in its tray menu, then launch this version again.',
+             'theme_error': 'Could not apply the theme.',
              'save_error': 'Could not save settings. Your changes will be lost '
                            'after exit.',
              'hotkey_error': 'Cannot assign this hotkey. The previous binding '
@@ -50,7 +58,11 @@ translations = {'Русский': {'intensity': 'Интенсивность пр
                 'startup_blocked': 'Windows вимкнула S0AC в автозавантаженні. '
                                    'Увімкніть його в диспетчері завдань.',
                 'error': 'Помилка',
-                'capture': 'Натисніть клавішу… (Esc — скасування)',
+                'capture': 'Натисніть клавіші\nEsc 1 с • зняти',
+                'increase': 'Підвищити звук',
+                'unbound': 'Не призначено',
+                'exit_old': 'Попередня версія S0AC ще працює. Вибери «Вихід» у її меню в треї та запусти нову версію ще раз.',
+                'theme_error': 'Не вдалося застосувати тему.',
                 'save_error': 'Не вдалося зберегти налаштування. Зміни буде '
                               'втрачено після виходу.',
                 'hotkey_error': 'Не вдалося призначити поєднання. Попередню '

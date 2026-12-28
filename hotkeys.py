@@ -25,6 +25,12 @@ class HotkeyManager:
         return tuple(tuple(sorted(tuple(sorted(codes)) for codes in step)) for step in parsed)
 
     def bind(self, action, key):
+        if key == "":
+            with self.lock:
+                self.bindings.pop(action, None)
+                self.key_groups.pop(action, None)
+                self.active.discard(action)
+            return
         normalized = self.canonical(key)
         if len(normalized) != 1:
             raise ValueError("Use one key or a simultaneous key combination")
@@ -81,21 +87,29 @@ class HotkeyManager:
         generation = self.generation
         pressed = set()
         candidate = None
+        esc_start = None
 
         def event_received(event):
-            nonlocal candidate
+            nonlocal candidate, esc_start
             if not self.capturing or generation != self.generation or not event.name:
                 return
             name = event.name.lower()
             name = {"left ctrl": "ctrl", "right ctrl": "ctrl", "left alt": "alt",
                     "right alt": "alt", "left shift": "shift", "right shift": "shift",
                     "left windows": "windows", "right windows": "windows"}.get(name, name)
+            if name in ("esc", "escape"):
+                if event.event_type == "down" and esc_start is None:
+                    esc_start = time.monotonic()
+                elif event.event_type == "up" and esc_start is not None:
+                    clear = time.monotonic() - esc_start >= 1.0
+                    self.cancel_capture()
+                    completed("" if clear else None)
+                return
+            if esc_start is not None:
+                return
             if event.event_type == "down":
                 pressed.add(name)
-                if name == "esc":
-                    self.cancel_capture()
-                    completed(None)
-                elif name not in MODIFIERS:
+                if name not in MODIFIERS:
                     candidate = "+".join([modifier for modifier in MODIFIERS if modifier in pressed] + [name])
             elif candidate and name not in MODIFIERS:
                 self.cancel_capture()

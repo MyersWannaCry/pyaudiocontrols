@@ -19,6 +19,8 @@ class Settings:
     language: str = "English"
     theme: str = "Dark Metal"
     keybind_restart: str = "f12"
+    keybind_increase: str = ""
+    increase_percentage: int = 10
 
 
 def data_directory():
@@ -36,9 +38,9 @@ class SettingsStore:
         result = Settings()
         if not isinstance(raw, dict):
             return result
-        for name in ("keybind_mute", "keybind_decrease", "keybind_restart"):
+        for name in ("keybind_mute", "keybind_decrease", "keybind_restart", "keybind_increase"):
             value = raw.get(name)
-            if isinstance(value, str) and value.strip() and len(value) <= 100:
+            if isinstance(value, str) and len(value) <= 100:
                 setattr(result, name, value.strip().lower())
         value = raw.get("decrease_percentage")
         try:
@@ -46,6 +48,9 @@ class SettingsStore:
                 result.decrease_percentage = int(value)
         except (TypeError, ValueError, OverflowError):
             pass
+        step = raw.get("increase_percentage")
+        if type(step) is int and 1 <= step <= 100:
+            result.increase_percentage = step
         if type(raw.get("checkbox_state")) is bool:
             result.checkbox_state = raw["checkbox_state"]
         if isinstance(raw.get("language"), str) and raw["language"] in self.languages:
@@ -83,16 +88,20 @@ class SettingsStore:
             return Settings()
 
     def save(self, settings):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent,
-                                             prefix="settings-", suffix=".tmp", delete=False) as stream:
-                temporary = Path(stream.name)
-                json.dump(asdict(settings), stream, ensure_ascii=False, indent=2)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, self.path)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        atomic_json(self.path, asdict(settings))
+
+
+def atomic_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
+                                         prefix=path.stem + "-", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)

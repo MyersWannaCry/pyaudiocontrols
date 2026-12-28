@@ -1,10 +1,10 @@
 # S0's Audio Controls
 
-S0AC is a tool to make a simple QOL change on your computer: mute your focused app or temporarily decrease its volume, creating an "ear plug effect". Version 1.3 adds built-in Windows startup, safer hotkey assignment and more reliable volume restoration.
+S0AC is a tool to make a simple QOL change on your computer: mute your focused app or temporarily decrease its volume, creating an "ear plug effect". Version 1.4.0 adds crash recovery for temporary volume changes, a volume-up hotkey and automatic startup migration.
 
 ## Language and Themes
 
-The app supports three languages: English, Russian and Ukrainian. There are 19 themes, including Classic Blue. The theme list opens to the left of its button to prevent accidental selection on a repeated click.
+The app supports three languages: English, Russian and Ukrainian. There are 19 themes, including Classic Blue. Theme changes apply immediately while Settings stays open. Audio controls and hotkeys keep running. The theme list opens to the left of its button to prevent accidental selection on a repeated click.
 
 ## Foldable GUI
 
@@ -22,13 +22,22 @@ Press a hotkey while your target app is focused:
 
 Use the slider to choose the reduction amount. With **Volume in percents** enabled, it removes a percentage of the current volume: 60 reduced by 20% becomes 48. With the switch off, it subtracts points from the volume scale: 60 minus 20 becomes 40. If you change the volume in another mixer after reducing it, S0AC preserves your manual change when you toggle restoration.
 
-To change a hotkey, click its button and press the preferred key or combination. **Esc** cancels; capture expires after 15 seconds. Invalid combinations or conflicts with another S0AC action keep the previous binding. Holding a hotkey does not repeat its action.
+To change a hotkey, click its button and press the preferred key or combination. **Esc** cancels on release. Hold **Esc** for at least one second and release to remove any binding. Capture expires after 15 seconds. Invalid combinations or conflicts with another S0AC action keep the previous binding. Holding a hotkey does not repeat its action.
 
-Open Settings and enable **Start with Windows** to launch S0AC in the tray after signing in. Keep the program at a stable path; if you move or rename it, enable startup again from its new location. If Windows disabled it in Task Manager's Startup apps, enable it there too.
+In Settings, assign **Raise volume** (initially unassigned). Each press adds 1 to 100 percentage points (default 10), capped at 100%, without toggling mute. This replaces temporary attenuation with the new level, even when starting at zero.
+
+Open Settings and enable **Start with Windows** to launch S0AC in the tray after signing in. From version 1.4, run the new S0AC.exe manually from its permanent folder once. An existing S0AC.exe startup entry follows the new version or a moved copy of the same version. Disabled startup stays off. S0AC tracks the highest version in `%APPDATA%\S0AC\startup.json`. Older compatible releases cannot take over startup. Versions before 1.4 must be exited through the tray before upgrading. Later versions request a graceful exit from an older running copy. Duplicate launches show the running version. Independently created shortcuts and scheduled tasks are not changed. If Windows disabled it in Task Manager's Startup apps, enable it there too.
 
 Settings and rotating logs are stored in `%APPDATA%\S0AC`. When updating from the original release, exit the old copy through the tray and keep its `config.txt` beside the new program for the first launch. Existing settings are imported when no `settings.json` is present.
 
-S0AC controls matching executable-name audio sessions on the default playback device. Sessions with the same EXE name are controlled together; individual browser tabs are not selected separately. A normal exit attempts to restore temporary volume reductions for available, unchanged sessions. Forced termination cannot guarantee restoration; mute is not automatically cleared on exit.
+S0AC controls matching executable-name audio sessions on the default playback device. Sessions with the same EXE name are controlled together; individual browser tabs are not selected separately. A normal exit attempts to restore temporary volume reductions for available, unchanged sessions. S0AC journals reductions in `recovery.json` before applying them. It attempts recovery at Windows shutdown and once at startup. For apps opened later, the first decrease press restores a matching pending level instead of reducing it again. Keep the same output device selected. If the journal cannot be written, a new reduction is skipped. Mute is not automatically cleared on exit.
+
+## What's new in 1.4.0
+
+- Restore temporary reductions after a reboot or a crash, even for apps opened later.
+- Assign a volume-up hotkey and choose its step. Hold Esc for one second during capture to clear a binding.
+- Switch themes without restarting and adapt window proportions to monitor size and Windows scaling.
+- Transfer an existing startup registration to the new executable and hand off between compatible versions.
 
 ## What's new in 1.3
 
@@ -40,7 +49,7 @@ Compared with the original release:
 - Fixed volume restoration after reaching zero, rounding drift and handling of multiple audio sessions. Mute now follows the actual Windows state.
 - Moved audio commands to a dedicated worker, improved recovery after audio errors and fixed tray-related interface blocking.
 - Added validated settings, atomic saving, old-config migration and rotating error logs.
-- Fixed standalone EXE restarts when changing themes and moved the theme menu to the left of its button.
+- Moved the theme menu to the left of its button.
 - Split the code into focused modules for audio, hotkeys, settings, startup and Windows instance handling.
 
 ## Run from source
