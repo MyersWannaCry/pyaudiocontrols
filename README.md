@@ -8,7 +8,7 @@ The app supports three languages: English, Russian and Ukrainian. There are 19 t
 
 ## Desktop widget (1.4.1)
 
-The borderless widget opens near the lower right of the current monitor's work area. It follows Windows scaling, and Settings expands upward. Click the cross or press Esc outside hotkey capture to hide it in the tray. Open the window through its tray icon or menu; choose **Exit** to close the app completely. If the tray cannot be initialized, the window stays accessible and the cross exits S0AC. Starting S0AC again opens the existing window instead of running another copy.
+The borderless widget opens near the lower right of the current monitor's work area. It follows Windows scaling, and Settings expands upward. Enable **Always on top** in Settings to keep the visible widget above ordinary windows. This option is off by default and independent of Windows startup. Click the cross or press Esc outside hotkey capture to hide it in the tray. Open the window through its tray icon or menu; choose **Exit** to close the app completely. If the tray cannot be initialized, the window stays accessible and the cross exits S0AC. Starting S0AC again opens the existing window instead of running another copy.
 
 ## App usage
 
@@ -22,7 +22,7 @@ Press a hotkey while your target app is focused:
 
 Use the slider to choose the reduction amount. With **Volume in percents** enabled, it removes a percentage of the current volume: 60 reduced by 20% becomes 48. With the switch off, it subtracts points from the volume scale: 60 minus 20 becomes 40. If you change the volume in another mixer after reducing it, S0AC preserves your manual change when you toggle restoration.
 
-In Settings, choose **Exact** (default) to require only the assigned keys or **Gaming** to allow extra keys for all actions. For example, hold Shift + W and press F11 to toggle mute while moving. Press the trigger key last. The longest matching binding wins. Equally specific matches are skipped to avoid triggering the wrong action. Hover over **?** for help.
+In Settings, choose **Default** to require only the assigned keys or **Gaming** to allow extra keys for all actions. For example, hold Shift + W and press F11 to toggle mute while moving. Press the trigger key last. The longest matching binding wins. Equally specific matches are skipped to avoid triggering the wrong action. Hover over **?** for help.
 
 To change a hotkey, click its button and press the preferred key or combination. **Esc** cancels on release. Hold **Esc** for at least one second and release to remove any binding. Capture expires after 15 seconds. Invalid combinations or conflicts with another S0AC action keep the previous binding. Holding a hotkey does not repeat its action.
 

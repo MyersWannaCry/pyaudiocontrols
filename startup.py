@@ -47,6 +47,7 @@ class StartupManager:
             import winreg
             registry = winreg
         self.registry = registry
+        self.executable = Path(arguments[0])
         self.command = subprocess.list2cmdline(arguments)
         self.history = history
         self.version = version
@@ -76,6 +77,16 @@ class StartupManager:
                     or not all(type(n) is int and 0 <= n <= 255 for n in version)
                     or not isinstance(command, str)):
                 raise ValueError("Invalid startup history")
+            # Two unpublished builds were folded into 1.4.4. Only adopt a
+            # removed sibling build in the local numbered build directory.
+            if self.version == (1, 4, 4, 0) and tuple(version) in ((1, 4, 5, 0), (1, 4, 6, 0)):
+                folder = self.executable.parent
+                retired = folder.parent / f"1.4.{version[2]}" / "S0AC.exe"
+                if (folder.name == "1.4.4" and folder.parent.name == "S0AC-build"
+                        and self.executable.name == "S0AC.exe"
+                        and command == subprocess.list2cmdline([str(retired), "--startup"])
+                        and not retired.exists()):
+                    return (1, 4, 3, 0), command
             return tuple(version), command
         except FileNotFoundError:
             return (0, 0, 0, 0), None

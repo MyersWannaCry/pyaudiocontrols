@@ -6,7 +6,7 @@ from pathlib import Path
 import queue
 import sys
 import threading
-from tkinter import messagebox
+from tkinter import TclError, messagebox
 
 from settings import Settings, SettingsStore, data_directory
 
@@ -18,7 +18,7 @@ log = logging.getLogger("S0AC")
 
 WIDGET_WIDTH = 320
 MAIN_HEIGHT = 208
-SETTINGS_HEIGHT = 362
+SETTINGS_HEIGHT = 394
 EDGE_GAP = 12
 
 
@@ -142,8 +142,10 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             super()._update_dimensions_event(event)
             # CTk 6.0 redraws the square arrow after place() resizes the
             # control, but keeps the label padding from the original height.
-            if self._current_height != previous_height:
-                self._create_grid()
+            if self._current_height != previous_height and self._text_label.winfo_manager() == "grid":
+                left = self._apply_widget_scaling(max(3, self._corner_radius))
+                right = event.height + self._apply_widget_scaling(3)
+                self._text_label.grid_configure(padx=(left, right))
 
     class LeftOpeningOptionMenu(WidgetOptionMenu):
         """Keep the native theme menu entirely left of its trigger button."""
@@ -382,10 +384,10 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             for gaming, x in ((False, .06), (True, .46)):
                 button = ctk.CTkButton(frame, text="", height=32,
                                        command=lambda enabled=gaming: self.select_mode(enabled))
-                button.place(relx=x, rely=.79, relwidth=.382, anchor="w")
+                button.place(relx=x, rely=286 / SETTINGS_HEIGHT, relwidth=.382, anchor="w")
                 self.mode_buttons.append(button)
             self.mode_help = ctk.CTkButton(frame, text="?", width=26, height=26, corner_radius=13)
-            self.mode_help.place(relx=.9, rely=.79, anchor="center")
+            self.mode_help.place(relx=.9, rely=286 / SETTINGS_HEIGHT, anchor="center")
             self.header_buttons.add(self.mode_help)
             self.mode_hint = ctk.CTkLabel(frame, text="", wraplength=254, justify="left",
                                           corner_radius=8, font=("Segoe UI", 13))
@@ -393,7 +395,11 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
             self.mode_help.bind("<Leave>", self.hide_mode_hint)
             self.startup_value = ctk.BooleanVar(value=False)
             self.startup_checkbox = ctk.CTkCheckBox(frame, text="", variable=self.startup_value, command=self.toggle_startup)
-            self.startup_checkbox.place(relx=.5, rely=.9, anchor="center")
+            self.startup_checkbox.place(relx=.06, rely=326 / SETTINGS_HEIGHT, anchor="w")
+            self.topmost_value = ctk.BooleanVar(value=preferences.always_on_top)
+            self.topmost_checkbox = ctk.CTkCheckBox(frame, text="", variable=self.topmost_value,
+                                                    command=self.toggle_topmost)
+            self.topmost_checkbox.place(relx=.06, rely=362 / SETTINGS_HEIGHT, anchor="w")
             try:
                 self.startup_value.set(self.startup.is_enabled())
                 if not startup_editable:
@@ -403,7 +409,7 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                 self.startup_checkbox.configure(state="disabled")
 
         def show_mode_hint(self, event):
-            self.mode_hint.place(relx=.5, rely=.73, relwidth=.90, relheight=.35, anchor="s")
+            self.mode_hint.place(relx=.5, rely=264 / SETTINGS_HEIGHT, relwidth=.90, relheight=.35, anchor="s")
             self.mode_hint.lift()
 
         def hide_mode_hint(self, event=None):
@@ -442,7 +448,8 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                                  (self.mode_hint, "mode_hint"), (self.intensity, "intensity"), (self.relative_switch, "percentage"),
                                  (self.settings_title, "settings"), (self.theme_label, "theme"),
                                  (self.language_label, "language"), (self.restart_label, "restart"),
-                                 (self.increase_label, "increase"), (self.startup_checkbox, "startup")):
+                                 (self.increase_label, "increase"), (self.startup_checkbox, "startup"),
+                                 (self.topmost_checkbox, "always_on_top")):
                 widget.configure(text=self.text(name))
             self.update_labels()
             if self.tray:
@@ -492,6 +499,16 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                     self.save_error_shown = True
                     self.error(self.text("save_error"))
                 return False
+
+        def toggle_topmost(self):
+            enabled = bool(self.topmost_value.get())
+            try:
+                self.attributes("-topmost", enabled)
+            except TclError:
+                self.topmost_value.set(preferences.always_on_top)
+                raise
+            preferences.always_on_top = enabled
+            self.save_now()
 
         def toggle_startup(self):
             try:
@@ -645,6 +662,42 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                     return
             self.after(50, self.poll)
 
+        def open_from_tray(self, icon, item):
+            # pystray activates its native window for context menus only.
+            # Do the same on left click while Windows still associates the
+            # user gesture with the notification callback, before Tk polls.
+            try:
+                handle = getattr(icon, "_hwnd", None)
+                if handle:
+                    win32gui.SetForegroundWindow(handle)
+            except (OSError, pywintypes.error):
+                log.debug("Tray activation refused", exc_info=True)
+            # Tk marshals after() to the UI thread. Keep the native tray callback
+            # free to process messages while Tk handles the focus change.
+            if not self.closing:
+                threading.Thread(target=self.schedule_tray_open, name="S0AC-open", daemon=True).start()
+
+        def schedule_tray_open(self):
+            if self.closing:
+                return
+            try:
+                self.after(0, self.show_from_tray)
+            except (RuntimeError, TclError):
+                self.post(self.show_from_tray)
+
+        def show_from_tray(self):
+            if self.closing:
+                return
+            self.show_window()
+            self.update_idletasks()
+            try:
+                # Tk's inner HWND is a child of the actual top-level window.
+                hwnd = win32gui.GetParent(self.winfo_id()) or self.winfo_id()
+                if win32gui.GetForegroundWindow() != hwnd:
+                    win32gui.SetForegroundWindow(hwnd)
+            except (OSError, pywintypes.error):
+                log.debug("Widget activation refused", exc_info=True)
+
         def create_tray(self):
             if self.tray_failed.is_set():
                 return False
@@ -657,7 +710,7 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
                 except OSError:
                     image = Image.new("RGBA", (32, 32), "#5a5ad2")
                 self.tray = pystray.Icon("S0AC", image, "S0 Audio Controls", pystray.Menu(
-                    pystray.MenuItem(lambda item: self.text("expand"), lambda icon, item: self.post(self.show_window), default=True),
+                    pystray.MenuItem(lambda item: self.text("expand"), self.open_from_tray, default=True),
                     pystray.MenuItem(lambda item: self.text("exit"), lambda icon, item: self.post(self.shutdown)),
                 ))
                 icon = self.tray
@@ -713,6 +766,7 @@ def run(data_dir=DATA_DIR, on_ready=None, enable_hotkeys=True, restart_arguments
 
         def show_window(self):
             self.fit_monitor(opening=True)
+            self.attributes("-topmost", preferences.always_on_top)
             self.deiconify()
             self.lift()
             self.focus_force()

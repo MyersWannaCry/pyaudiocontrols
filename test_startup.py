@@ -47,6 +47,20 @@ class StartupTest(unittest.TestCase):
         self.assertTrue(moved.is_enabled())
         self.assertFalse(self.old.is_enabled())
 
+    def test_consolidated_local_build(self):
+        current = self.manager("S0AC-build/1.4.4", (1, 4, 4, 0))
+        for patch in (5, 6):
+            old = self.manager(f"S0AC-build/1.4.{patch}", (1, 4, patch, 0))
+            old.executable.parent.mkdir(parents=True)
+            old.executable.touch()
+            self.entry = old.command
+            self.assertTrue(old.migrate())
+            self.assertFalse(current.migrate())
+            old.executable.unlink()
+            self.assertTrue(current.migrate())
+            self.assertEqual(current.latest(), (current.version, current.command))
+            self.assertTrue(current.is_enabled())
+
     def test_missing_and_unknown(self):
         self.assertTrue(self.new.migrate())
         self.assertIsNone(self.entry)
