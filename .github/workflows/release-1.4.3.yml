@@ -1,0 +1,48 @@
+name: Publish S0AC 1.4.3
+on:
+  push:
+    branches: ['release/1.4.3']
+    paths: ['.github/workflows/release-1.4.3.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'MyersWannaCry/pyaudiocontrols'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3b5f0f9caaa500e56d129a49462a54b4c372ee9e
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          architecture: x64
+      - run: python -m pip install -r requirements.txt pyinstaller==6.22.3
+      - run: python -m unittest test_controls test_startup
+      - name: Build and package Windows x64
+        shell: pwsh
+        run: |
+          @'
+          VSVersionInfo(ffi=FixedFileInfo(filevers=(1,4,3,0),prodvers=(1,4,3,0),mask=0x3f,flags=0,OS=0x40004,fileType=1,subtype=0,date=(0,0)),
+          kids=[StringFileInfo([StringTable('040904B0',[StringStruct('FileDescription','S0 Audio Controls'),StringStruct('ProductName','S0AC'),StringStruct('OriginalFilename','S0AC.exe'),StringStruct('FileVersion','1.4.3'),StringStruct('ProductVersion','1.4.3')])]),VarFileInfo([VarStruct('Translation',[1033,1200])])])
+          '@ | Set-Content version.txt
+          python -m PyInstaller --onefile --windowed --name S0AC --version-file version.txt --icon images/icon.ico --collect-all customtkinter --add-data "fonts:fonts" --add-data "themes:themes" --add-data "images/*.png:images" --add-data "images/icon.ico:images" --hidden-import pystray._win32 main.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Item dist/S0AC.exe).VersionInfo.FileVersion -ne '1.4.3') { throw 'Unexpected EXE version' }
+          Compress-Archive -LiteralPath dist/S0AC.exe -DestinationPath S0AC-1.4.3.zip
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          @'
+          Download S0AC-1.4.3.zip, extract S0AC.exe into its permanent folder and run it. Python is not required. If you are upgrading from 1.3 or earlier, exit the old copy from the tray first.
+
+          - **1.4.3** Choose Exact or Gaming in Settings. With Gaming on, hold Shift + W and press F11 to mute the focused app. Exact remains the default. Hover over the question mark for help.
+          - **1.4.2** Fixed text backgrounds overlapping the arrows in the theme and language menus.
+          - **1.4.1** Replaced the full window with a compact widget above the taskbar. Settings expand upward.
+          '@ | Set-Content notes.md
+          gh release create release1.4.3 S0AC-1.4.3.zip --target 3b5f0f9caaa500e56d129a49462a54b4c372ee9e --title "S0AC 1.4.3" --notes-file notes.md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release view release1.4.3 --json assets --jq '.assets[].browserDownloadUrl'
